@@ -6,7 +6,7 @@ Turns self-hosted GitLab CE into a durable, secret-free, GitHub-App-grade + Ente
 
 ## Design Specification
 
-See [DESIGN.md](./DESIGN.md) for the full architecture, verified PostgreSQL 17 table & secret-stripping publication contract, canonical `v1` event envelope, subject hierarchy, Go service design, and phased rollout plan.
+See [DESIGN.md](./DESIGN.md) for the full architecture, verified PostgreSQL 15+/17 table & secret-stripping publication contract, CloudEvents 1.0 event envelope, subject hierarchy, Go service design, and testing strategy.
 
 ## License
 
