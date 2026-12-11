@@ -4,8 +4,6 @@ stages:
   - build
 
 variables:
-  STORAGE_DRIVER: vfs
-  BUILDAH_FORMAT: docker
   GOTOOLCHAIN: local
   IMAGE: $CI_REGISTRY_IMAGE
 
@@ -66,21 +64,40 @@ test:integration:
 
 build:image:
   stage: build
-  image: quay.io/buildah/stable:latest
-  tags:
-    - buildah
+  image:
+    name: docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be
+    entrypoint: [""]
+  variables:
+    DOCKER_CONFIG: /tmp/docker-config
   before_script:
-    - buildah --version
-    - echo "$CI_REGISTRY_PASSWORD" | buildah login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - mkdir -p "$DOCKER_CONFIG"
+    - |
+      AUTH=$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')
+      printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$CI_REGISTRY" "$AUTH" > "$DOCKER_CONFIG/config.json"
   script:
-    - TAG="${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}"
-    - buildah bud --build-arg "VERSION=${TAG}" -t "$IMAGE:$TAG" -f Dockerfile .
-    - buildah push "$IMAGE:$TAG"
     - |
-      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
-        buildah push "$IMAGE:$TAG" "docker://$IMAGE:latest"
+      set -eu
+      TAG="${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}"
+      CACHE_IMAGE="$IMAGE:buildcache"
+      NAMES="$IMAGE:$TAG"
+      if [ "${CI_COMMIT_BRANCH:-}" = "${CI_DEFAULT_BRANCH:-}" ]; then
+        NAMES="$NAMES,$IMAGE:latest"
       fi
-    - |
-      if [ -n "$CI_COMMIT_TAG" ]; then
-        buildah push "$IMAGE:$TAG" "docker://$IMAGE:stable"
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        NAMES="$NAMES,$IMAGE:stable"
       fi
+      buildctl \
+        --addr "$BUILDKIT_HOST" \
+        --tlscacert "$BUILDKIT_TLS_CA_CERT" \
+        --tlscert "$BUILDKIT_TLS_CLIENT_CERT" \
+        --tlskey "$BUILDKIT_TLS_CLIENT_KEY" \
+        build \
+        --frontend=dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt filename=Dockerfile \
+        --opt platform=linux/amd64 \
+        --opt "build-arg:VERSION=${TAG}" \
+        --import-cache "type=registry,ref=$CACHE_IMAGE" \
+        --export-cache "type=registry,ref=$CACHE_IMAGE,mode=max" \
+        --output "type=image,\"name=$NAMES\",push=true"
