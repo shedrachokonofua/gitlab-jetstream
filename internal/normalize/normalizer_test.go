@@ -413,6 +413,23 @@ func TestDomain4CIPipelinesRefsJobsTestsDeployments(t *testing.T) {
 	if evs[2].NATSSubject != "gitlab.acme.platform.api.deployment.success" || evs[2].Data["environment"] != "production" {
 		t.Errorf("unexpected deployment event: %+v", evs[2])
 	}
+
+	// Post-completion UPDATE on the same terminal job (e.g. updated_at/processed touch) must not re-emit.
+	dupJobEvs := norm.NormalizeTx(pgcdc.Transaction{
+		FinalLSN: pglogrepl.LSN(3030),
+		Changes: []pgcdc.RowChange{
+			{
+				Table: "p_ci_builds", Op: pgcdc.OpUpdate,
+				Columns: cols(
+					"id", "600", "project_id", "14", "commit_id", "50", "name", "unit-test", "status", "failed",
+					"exit_code", "1", "queued_at", "2026-12-11 13:00:00+00", "started_at", "2026-12-11 13:00:05+00", "finished_at", "2026-12-11 13:00:35+00",
+				),
+			},
+		},
+	})
+	if len(dupJobEvs) != 0 {
+		t.Fatalf("expected duplicate terminal p_ci_builds UPDATE to be dropped, got %d events: %+v", len(dupJobEvs), dupJobEvs)
+	}
 }
 
 func TestDomain5TerraformPackagesReleasesMirrorsKAS(t *testing.T) {

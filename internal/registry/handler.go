@@ -114,6 +114,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		// Drop raw layer/config blob uploads and GC blob deletes; emit manifest/index events only.
+		// Allow empty mediaType on delete since some registry versions emit digest-only manifest deletes.
+		if !isManifestEvent(action, ev.Target.MediaType) {
+			if h.metrics != nil {
+				h.metrics.EventsDroppedTotal.WithLabelValues("registry", "blob_ignored").Inc()
+			}
+			continue
+		}
+
 		ce := h.toCloudEvent(ev, action)
 		if err := h.sink.Publish(r.Context(), ce); err != nil {
 			if h.logger != nil {
@@ -125,6 +134,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+func isManifestEvent(action, mediaType string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	if i := strings.IndexByte(mt, ';'); i >= 0 {
+		mt = strings.TrimSpace(mt[:i])
+	}
+	if mt == "" {
+		return action == "delete"
+	}
+	switch mt {
+	case "application/vnd.docker.distribution.manifest.v1+json",
+		"application/vnd.docker.distribution.manifest.v1+prettyjws",
+		"application/vnd.docker.distribution.manifest.v2+json",
+		"application/vnd.docker.distribution.manifest.list.v2+json",
+		"application/vnd.oci.image.manifest.v1+json",
+		"application/vnd.oci.image.index.v1+json":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Handler) authorize(authHeader string) bool {

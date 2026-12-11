@@ -181,7 +181,7 @@ func BootstrapCache(ctx context.Context, conn *pgx.Conn, store *cache.Store, max
 		}
 	}
 
-	// 9. p_ci_pipelines
+	// 9. p_ci_pipelines & p_ci_builds (terminal-status dedup baseline)
 	if hasCols("p_ci_pipelines", "id", "project_id", "status", "ref", "sha") {
 		rows, err := conn.Query(ctx,
 			`SELECT id, COALESCE(project_id, 0), COALESCE(status, ''), COALESCE(ref, ''), COALESCE(sha, '') FROM public.p_ci_pipelines ORDER BY id DESC LIMIT $1`,
@@ -193,6 +193,23 @@ func BootstrapCache(ctx context.Context, conn *pgx.Conn, store *cache.Store, max
 				var p cache.PipelineState
 				if err := rows.Scan(&p.ID, &p.ProjectID, &p.Status, &p.Ref, &p.SHA); err == nil {
 					store.Pipelines.Set(p.ID, p)
+				}
+			}
+			rows.Close()
+		}
+	}
+	if hasCols("p_ci_builds", "id", "status") {
+		rows, err := conn.Query(ctx,
+			`SELECT id, COALESCE(status, '') FROM public.p_ci_builds ORDER BY id DESC LIMIT $1`,
+			maxPerKind)
+		if err != nil {
+			logger.Warn("bootstrap query failed", "table", "p_ci_builds", "err", err)
+		} else {
+			for rows.Next() {
+				var id int64
+				var status string
+				if err := rows.Scan(&id, &status); err == nil && id > 0 {
+					store.Builds.Set(id, strings.ToLower(strings.TrimSpace(status)))
 				}
 			}
 			rows.Close()

@@ -308,6 +308,7 @@ type Store struct {
 	Issues              *BoundedMap[int64, IssueState]
 	Notes               *BoundedMap[int64, NoteState]
 	Pipelines           *BoundedMap[int64, PipelineState]
+	Builds              *BoundedMap[int64, string]
 	CIRefs              *BoundedMap[int64, CIRefState]
 	CIUnitTests         *BoundedMap[int64, CIUnitTest]
 	Deployments         *BoundedMap[int64, DeploymentState]
@@ -353,6 +354,7 @@ func NewStore(maxPerKind int, m *metrics.Metrics) *Store {
 		Issues:              NewBoundedMap[int64, IssueState](maxPerKind, gauge("issues")),
 		Notes:               NewBoundedMap[int64, NoteState](maxPerKind, gauge("notes")),
 		Pipelines:           NewBoundedMap[int64, PipelineState](maxPerKind, gauge("pipelines")),
+		Builds:              NewBoundedMap[int64, string](maxPerKind, gauge("builds")),
 		CIRefs:              NewBoundedMap[int64, CIRefState](maxPerKind, gauge("ci_refs")),
 		CIUnitTests:         NewBoundedMap[int64, CIUnitTest](maxPerKind, gauge("ci_unit_tests")),
 		Deployments:         NewBoundedMap[int64, DeploymentState](maxPerKind, gauge("deployments")),

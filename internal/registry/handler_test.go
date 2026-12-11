@@ -19,6 +19,30 @@ func TestRegistryHandlerAuthAndFiltering(t *testing.T) {
 	payload := `{
 		"events": [
 			{
+				"id": "evt-blob-push-1",
+				"timestamp": "2026-12-11T13:05:11Z",
+				"action": "push",
+				"target": {
+					"mediaType": "application/octet-stream",
+					"size": 1048576,
+					"digest": "sha256:111111",
+					"repository": "acme/platform/api"
+				},
+				"actor": { "name": "alice" }
+			},
+			{
+				"id": "evt-layer-push-1",
+				"timestamp": "2026-12-11T13:05:11Z",
+				"action": "push",
+				"target": {
+					"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+					"size": 2048,
+					"digest": "sha256:222222",
+					"repository": "acme/platform/api"
+				},
+				"actor": { "name": "alice" }
+			},
+			{
 				"id": "evt-push-1",
 				"timestamp": "2026-12-11T13:05:12Z",
 				"action": "push",
@@ -30,6 +54,16 @@ func TestRegistryHandlerAuthAndFiltering(t *testing.T) {
 					"tag": "v1.2.3"
 				},
 				"actor": { "name": "alice" }
+			},
+			{
+				"id": "evt-blob-del-1",
+				"timestamp": "2026-12-11T13:05:13Z",
+				"action": "delete",
+				"target": {
+					"mediaType": "application/octet-stream",
+					"digest": "sha256:333333",
+					"repository": "acme/platform/api"
+				}
 			},
 			{
 				"id": "evt-pull-1",

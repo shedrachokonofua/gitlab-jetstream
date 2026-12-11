@@ -213,7 +213,21 @@ func (n *Normalizer) handleCIBuild(tc *txContext, ch pgcdc.RowChange) (event.Env
 		return event.Envelope{}, false
 	}
 
+	id := ch.Int64("id")
+	if id <= 0 {
+		return event.Envelope{}, false
+	}
+
 	status := strings.ToLower(strings.TrimSpace(ch.String("status")))
+	prevStatus, existed := n.cache.Builds.Get(id)
+	if status != "" {
+		n.cache.Builds.Set(id, status)
+	}
+	if existed && prevStatus == status {
+		n.drop("p_ci_builds", "unchanged_status")
+		return event.Envelope{}, false
+	}
+
 	var verb string
 	switch status {
 	case "failed":
@@ -227,7 +241,11 @@ func (n *Normalizer) handleCIBuild(tc *txContext, ch pgcdc.RowChange) (event.Env
 		return event.Envelope{}, false
 	}
 
-	id := ch.Int64("id")
+	var transition *event.Transition
+	if existed && prevStatus != "" {
+		transition = &event.Transition{From: prevStatus, To: status}
+	}
+
 	projectID := ch.Int64("project_id")
 	projPath := n.cache.ResolveProjectPath(projectID)
 
@@ -256,6 +274,7 @@ func (n *Normalizer) handleCIBuild(tc *txContext, ch pgcdc.RowChange) (event.Env
 		Verb:        verb,
 		Actor:       n.cache.ResolveActor(ch.Int64("user_id")),
 		Entity:      n.projectEntity("job", id, 0, projectID, fmt.Sprintf("-/jobs/%d", id)),
+		Transition:  transition,
 		Fields: map[string]any{
 			"name":           ch.String("name"),
 			"stage_idx":      ch.Int32("stage_idx"),
