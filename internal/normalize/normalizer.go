@@ -38,6 +38,7 @@ func New(externalURL, subjectPrefix string, emitCfg config.EmitConfig, store *ca
 type txContext struct {
 	tx              pgcdc.Transaction
 	seq             int
+	inReplay        bool                              // true when tx.FinalLSN <= cache.BootstrapLSN()
 	pushEvents      map[int64]pgcdc.RowChange         // events.id -> row (action=5)
 	mrDiffFiles     map[int64][]pgcdc.RowChange       // merge_request_diff_id -> files
 	mrDiffsByMR     map[int64][]pgcdc.RowChange       // merge_request_id -> diffs
@@ -50,6 +51,14 @@ type txContext struct {
 	protPushLevels  map[int64][]pgcdc.RowChange       // protected_branch_id -> push access levels
 	protMergeLevels map[int64][]pgcdc.RowChange       // protected_branch_id -> merge access levels
 	emittedMRDiffs  map[int64]bool                    // tracks diffs already emitted via mr.opened
+}
+
+// isFutureBootstrap reports whether a cached entry originated from a bootstrap snapshot
+// taken at or after this transaction's FinalLSN. During that crash-recovery replay window,
+// the cached entry may already reflect the post-transition state of this transaction, so
+// handlers must not suppress a replayed state change as "unchanged_state".
+func (tc *txContext) isFutureBootstrap(fromBootstrap bool) bool {
+	return tc.inReplay && fromBootstrap
 }
 
 func (n *Normalizer) drop(table, reason string) {
@@ -96,8 +105,12 @@ func (n *Normalizer) projectEntity(kind string, id, iid, projectID int64, urlSuf
 
 // NormalizeTx processes a single committed PG transaction and returns all resulting CloudEvents.
 func (n *Normalizer) NormalizeTx(tx pgcdc.Transaction) []event.Envelope {
+	bootLSN := n.cache.BootstrapLSN()
+	inReplay := bootLSN > 0 && tx.FinalLSN > 0 && uint64(tx.FinalLSN) <= bootLSN
+
 	tc := &txContext{
 		tx:              tx,
+		inReplay:        inReplay,
 		pushEvents:      make(map[int64]pgcdc.RowChange),
 		mrDiffFiles:     make(map[int64][]pgcdc.RowChange),
 		mrDiffsByMR:     make(map[int64][]pgcdc.RowChange),

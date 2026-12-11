@@ -695,3 +695,274 @@ VALUES (1, 14, 'Project', 'acme/api', 'Acme / API');
 		t.Errorf("unexpected consumer shutdown error: %v", err)
 	}
 }
+
+// TestCrashRestartDoesNotLoseStateTransitions reproduces the real crash/restart race:
+//  1. Consumer 1 streams normally and advances confirmed_flush_lsn, then stops ("crashes").
+//  2. While Consumer 1 is down, p_ci_pipelines, ci_refs, and deployments transition in PG.
+//  3. Consumer 2 boots cold, runs BootstrapCache (which reads the post-crash states from live PG),
+//     and replays WAL from confirmed_flush_lsn.
+//  4. Asserts all three state transitions are delivered to NATS JetStream (never dropped as
+//     unchanged_state) AND subsequent post-catch-up churn IS dropped.
+func TestCrashRestartDoesNotLoseStateTransitions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	natsURL := startNATS(t)
+	adminDSN, pgPort := startPostgres17(t)
+
+	adminConn, err := pgx.Connect(ctx, adminDSN)
+	if err != nil {
+		t.Fatalf("connect PG admin: %v", err)
+	}
+	defer func() { _ = adminConn.Close(ctx) }()
+
+	schemaSQL := `
+CREATE TABLE public.users (
+	id bigint PRIMARY KEY, username varchar, name varchar, user_type smallint DEFAULT 0,
+	state varchar DEFAULT 'active', admin boolean DEFAULT false, external boolean DEFAULT false,
+	updated_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.namespaces (
+	id bigint PRIMARY KEY, name varchar, path varchar, type varchar, parent_id bigint,
+	visibility_level integer DEFAULT 0, owner_id bigint, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.projects (
+	id bigint PRIMARY KEY, name varchar, path varchar, namespace_id bigint, creator_id bigint,
+	visibility_level integer DEFAULT 0, archived boolean DEFAULT false, pending_delete boolean DEFAULT false,
+	created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.routes (
+	id bigint PRIMARY KEY, source_id bigint, source_type varchar, path varchar, name varchar
+);
+CREATE TABLE public.environments (
+	id bigint PRIMARY KEY, project_id bigint, name varchar, external_url varchar, tier smallint DEFAULT 0, state varchar, slug varchar
+);
+CREATE TABLE public.events (
+	id bigint PRIMARY KEY, project_id bigint, author_id bigint, action smallint,
+	target_type varchar, target_id bigint, group_id bigint, created_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.push_event_payloads (
+	event_id bigint PRIMARY KEY, commit_count bigint, action smallint, ref_type smallint,
+	commit_from bytea, commit_to bytea, ref text, commit_title varchar
+);
+CREATE TABLE public.p_ci_pipelines (
+	id bigint NOT NULL, partition_id bigint NOT NULL, project_id bigint, user_id bigint,
+	ref varchar, sha varchar, before_sha varchar, tag boolean DEFAULT false, status varchar,
+	source smallint DEFAULT 1, duration integer DEFAULT 0, protected boolean DEFAULT false,
+	failure_reason integer DEFAULT 0, merge_request_id bigint, yaml_errors text,
+	created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), finished_at timestamptz,
+	PRIMARY KEY (id, partition_id)
+) PARTITION BY LIST (partition_id);
+CREATE TABLE public.ci_pipelines_p100 PARTITION OF public.p_ci_pipelines FOR VALUES IN (100);
+CREATE TABLE public.ci_refs (
+	id bigint PRIMARY KEY, project_id bigint, status smallint DEFAULT 0, ref_path text
+);
+CREATE TABLE public.deployments (
+	id bigint PRIMARY KEY, iid integer, project_id bigint, environment_id bigint, user_id bigint,
+	ref varchar, sha varchar, tag boolean DEFAULT false, status smallint DEFAULT 0,
+	finished_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now()
+);
+`
+	if _, err := adminConn.Exec(ctx, schemaSQL); err != nil {
+		t.Fatalf("create crash-test schema: %v", err)
+	}
+
+	tables := map[string]bool{
+		"users": true, "namespaces": true, "projects": true, "routes": true,
+		"environments": true, "events": true, "push_event_payloads": true,
+		"p_ci_pipelines": true, "ci_refs": true, "deployments": true,
+	}
+	var specs []pgcdc.TableSpec
+	for _, s := range pgcdc.TableSpecs() {
+		if tables[s.Name] {
+			specs = append(specs, s)
+		}
+	}
+	bootSQL := pgcdc.RenderBootstrapSQLForSpecs("gitlab_stream", "gitlab_stream_events", specs)
+	if _, err := adminConn.Exec(ctx, bootSQL); err != nil {
+		t.Fatalf("apply bootstrap SQL: %v", err)
+	}
+
+	// Seed baseline rows in non-terminal / passing initial states.
+	seedSQL := `
+INSERT INTO public.users (id, username, name, user_type) VALUES (2, 'alice', 'Alice', 0);
+INSERT INTO public.namespaces (id, name, path, type) VALUES (10, 'Acme', 'acme', 'Group');
+INSERT INTO public.projects (id, name, path, namespace_id) VALUES (14, 'API', 'api', 10);
+INSERT INTO public.routes (id, source_id, source_type, path, name) VALUES (1, 14, 'Project', 'acme/api', 'Acme / API');
+INSERT INTO public.environments (id, project_id, name, external_url, tier) VALUES (3, 14, 'production', 'https://api.example.com', 0);
+INSERT INTO public.p_ci_pipelines (id, partition_id, project_id, user_id, ref, sha, status) VALUES (800, 100, 14, 2, 'main', 'deadbeef', 'running');
+INSERT INTO public.ci_refs (id, project_id, status, ref_path) VALUES (1, 14, 1, 'refs/heads/main');
+INSERT INTO public.deployments (id, iid, project_id, environment_id, user_id, ref, sha, status) VALUES (70, 5, 14, 3, 2, 'main', 'deadbeef', 1);
+`
+	if _, err := adminConn.Exec(ctx, seedSQL); err != nil {
+		t.Fatalf("seed crash-test rows: %v", err)
+	}
+
+	roleDSN := fmt.Sprintf("postgres://gitlab_stream@127.0.0.1:%d/postgres?sslmode=disable", pgPort)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := metrics.New()
+
+	natsCfg := config.Defaults().NATS
+	natsCfg.URL = natsURL
+	natsCfg.StreamName = "GITLAB"
+	natsCfg.SubjectPrefix = "gitlab"
+	natsCfg.Replicas = 1
+
+	natsSink, err := sink.NewNATSSink(ctx, natsCfg, m, logger)
+	if err != nil {
+		t.Fatalf("NewNATSSink: %v", err)
+	}
+	defer func() { _ = natsSink.Close() }()
+
+	pgCfg := config.Defaults().Postgres
+	pgCfg.DSN = roleDSN
+	pgCfg.Publication = "gitlab_stream_events"
+	pgCfg.SlotName = "gitlab_stream"
+	pgCfg.StatusInterval = config.Duration{Duration: 250 * time.Millisecond}
+	emitCfg := config.Defaults().Emit
+
+	startConsumer := func(afterBootstrap func(*cache.Store)) (*cache.Store, *pgcdc.Consumer, context.CancelFunc, chan error) {
+		roleConn, err := pgx.Connect(ctx, roleDSN)
+		if err != nil {
+			t.Fatalf("connect role for bootstrap: %v", err)
+		}
+		store := cache.NewStore(1000, m)
+		if err := pgcdc.BootstrapCache(ctx, roleConn, store, 1000, logger); err != nil {
+			t.Fatalf("BootstrapCache: %v", err)
+		}
+		_ = roleConn.Close(ctx)
+		if afterBootstrap != nil {
+			afterBootstrap(store)
+		}
+
+		norm := normalize.New("https://gitlab.example.com", "gitlab", emitCfg, store, m)
+		cons := pgcdc.NewConsumer(pgCfg, emitCfg, norm, norm, nil, natsSink, m, logger)
+		cCtx, cCancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- cons.Run(cCtx) }()
+
+		deadline := time.Now().Add(10 * time.Second)
+		for !cons.Ready() && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !cons.Ready() {
+			t.Fatal("consumer did not become ready")
+		}
+		return store, cons, cCancel, done
+	}
+
+	// Step 1: Consumer 1 creates slot, processes a marker push event, advances confirmed_flush_lsn, then stops.
+	_, cons1, cancel1, done1 := startConsumer(nil)
+	if _, err := adminConn.Exec(ctx, `
+		BEGIN;
+		INSERT INTO public.events (id, project_id, author_id, action) VALUES (1, 14, 2, 5);
+		INSERT INTO public.push_event_payloads (event_id, commit_count, action, ref_type, commit_to, ref, commit_title)
+		VALUES (1, 1, 2, 0, E'\\xabcd', 'main', 'before crash');
+		COMMIT;
+	`); err != nil {
+		t.Fatalf("insert marker push: %v", err)
+	}
+	waitFlush := time.Now().Add(5 * time.Second)
+	for cons1.FlushedLSN() == 0 && time.Now().Before(waitFlush) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	// Give PG a brief moment to persist StandbyStatusUpdate confirmed_flush_lsn before crashing.
+	time.Sleep(200 * time.Millisecond)
+	cancel1()
+	if err := <-done1; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected consumer1 shutdown error: %v", err)
+	}
+
+	// Step 2: While gitlab-stream is DOWN, execute pipeline, branch health, and deployment transitions!
+	if _, err := adminConn.Exec(ctx, `
+		BEGIN;
+		UPDATE public.p_ci_pipelines SET status = 'failed', finished_at = now() WHERE id = 800 AND partition_id = 100;
+		UPDATE public.ci_refs SET status = 4 WHERE id = 1;
+		UPDATE public.deployments SET status = 2, finished_at = now() WHERE id = 70;
+		COMMIT;
+	`); err != nil {
+		t.Fatalf("execute offline transitions: %v", err)
+	}
+
+	// Step 3: Consumer 2 cold-starts and runs BootstrapCache AFTER the transitions already landed in PG.
+	_, cons2, cancel2, done2 := startConsumer(func(store2 *cache.Store) {
+		if store2.BootstrapLSN() == 0 {
+			t.Fatal("expected BootstrapCache to record non-zero BootstrapLSN")
+		}
+		if p, ok, fromBoot := store2.Pipelines.GetWithOrigin(800); !ok || !fromBoot || p.Status != "failed" {
+			t.Fatalf("expected cold bootstrap to see post-crash pipeline failed state, got ok=%v fromBoot=%v state=%+v", ok, fromBoot, p)
+		}
+	})
+
+	// Step 4: Verify all three replayed state-change events arrived on JetStream!
+	nc, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect NATS verifier: %v", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream verifier: %v", err)
+	}
+	stream, err := js.Stream(ctx, "GITLAB")
+	if err != nil {
+		t.Fatalf("get GITLAB stream: %v", err)
+	}
+	vCons, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		DeliverPolicy: jetstream.DeliverAllPolicy,
+	})
+	if err != nil {
+		t.Fatalf("create verifier consumer: %v", err)
+	}
+
+	want := map[string]int{
+		"gitlab.acme.api.pipeline.failed":    0,
+		"gitlab.acme.api.ref.broken":         0,
+		"gitlab.acme.api.deployment.success": 0,
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for (want["gitlab.acme.api.pipeline.failed"] == 0 ||
+		want["gitlab.acme.api.ref.broken"] == 0 ||
+		want["gitlab.acme.api.deployment.success"] == 0) && time.Now().Before(deadline) {
+		batch, err := vCons.Fetch(16, jetstream.FetchMaxWait(500*time.Millisecond))
+		if err != nil {
+			continue
+		}
+		for msg := range batch.Messages() {
+			_ = msg.Ack()
+			if _, ok := want[msg.Subject()]; ok {
+				want[msg.Subject()]++
+			}
+		}
+	}
+	for subj, count := range want {
+		if count != 1 {
+			t.Errorf("subject %q count = %d, want 1", subj, count)
+		}
+	}
+
+	// Step 5: Execute a post-catch-up unchanged_state churn update (FinalLSN > BootstrapLSN)
+	// and verify NO duplicate pipeline.failed is emitted!
+	flushedBefore := cons2.FlushedLSN()
+	if _, err := adminConn.Exec(ctx, `UPDATE public.p_ci_pipelines SET updated_at = now() WHERE id = 800 AND partition_id = 100;`); err != nil {
+		t.Fatalf("execute churn update: %v", err)
+	}
+	churnWait := time.Now().Add(5 * time.Second)
+	for cons2.FlushedLSN() <= flushedBefore && time.Now().Before(churnWait) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if batch, err := vCons.Fetch(8, jetstream.FetchMaxWait(300*time.Millisecond)); err == nil {
+		for msg := range batch.Messages() {
+			_ = msg.Ack()
+			if msg.Subject() == "gitlab.acme.api.pipeline.failed" {
+				t.Fatalf("unexpected duplicate pipeline.failed emitted on post-catch-up updated_at churn")
+			}
+		}
+	}
+
+	cancel2()
+	if err := <-done2; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("unexpected consumer2 shutdown error: %v", err)
+	}
+}

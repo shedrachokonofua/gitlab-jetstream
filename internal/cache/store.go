@@ -3,6 +3,7 @@ package cache
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/shdrch/gitlab-stream/internal/event"
 	"github.com/shdrch/gitlab-stream/internal/metrics"
@@ -299,6 +300,7 @@ type WebHookState struct {
 
 // Store holds all bounded metadata and transition caches for gitlab-stream.
 type Store struct {
+	bootstrapLSN        atomic.Uint64
 	Users               *BoundedMap[int64, User]
 	Namespaces          *BoundedMap[int64, Namespace]
 	Projects            *BoundedMap[int64, Project]
@@ -380,6 +382,18 @@ func NewStore(maxPerKind int, m *metrics.Metrics) *Store {
 	}
 }
 
+// SetBootstrapLSN records the PostgreSQL WAL LSN upper bound of the most recent
+// REPEATABLE READ bootstrap snapshot. Any WAL transaction with FinalLSN <= BootstrapLSN
+// is replaying history that may already be reflected in bootstrapped cache entries.
+func (s *Store) SetBootstrapLSN(lsn uint64) {
+	s.bootstrapLSN.Store(lsn)
+}
+
+// BootstrapLSN returns the WAL LSN recorded when the cache was last bootstrapped.
+func (s *Store) BootstrapLSN() uint64 {
+	return s.bootstrapLSN.Load()
+}
+
 // ResolveActor looks up userID in the user cache. If unknown but non-zero, returns a minimal Actor.
 func (s *Store) ResolveActor(userID int64) *event.Actor {
 	if userID <= 0 {
@@ -454,25 +468,34 @@ func (s *Store) ResolveNamespacePath(namespaceID int64) string {
 	return strings.Join(parts, "/")
 }
 
-// ApplyRoute updates the cached FullPath of a Project or Namespace from a `routes` row.
+// ApplyRoute updates the cached FullPath of a Project or Namespace from a `routes` row,
+// preserving whether the underlying entity originated from a bootstrap snapshot.
 func (s *Store) ApplyRoute(sourceType string, sourceID int64, fullPath string) {
 	if sourceID <= 0 || fullPath == "" {
 		return
 	}
 	switch sourceType {
 	case "Project":
-		p, ok := s.Projects.Get(sourceID)
+		p, ok, fromBoot := s.Projects.GetWithOrigin(sourceID)
 		if !ok {
 			p = Project{ID: sourceID}
 		}
 		p.FullPath = fullPath
-		s.Projects.Set(sourceID, p)
+		if ok && fromBoot {
+			s.Projects.SetBootstrapped(sourceID, p)
+		} else {
+			s.Projects.Set(sourceID, p)
+		}
 	case "Namespace":
-		ns, ok := s.Namespaces.Get(sourceID)
+		ns, ok, fromBoot := s.Namespaces.GetWithOrigin(sourceID)
 		if !ok {
 			ns = Namespace{ID: sourceID}
 		}
 		ns.FullPath = fullPath
-		s.Namespaces.Set(sourceID, ns)
+		if ok && fromBoot {
+			s.Namespaces.SetBootstrapped(sourceID, ns)
+		} else {
+			s.Namespaces.Set(sourceID, ns)
+		}
 	}
 }

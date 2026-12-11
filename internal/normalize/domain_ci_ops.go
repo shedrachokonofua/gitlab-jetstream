@@ -20,7 +20,8 @@ func (n *Normalizer) handlePipeline(tc *txContext, ch pgcdc.RowChange) (event.En
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.Pipelines.Get(id)
+	prev, existed, fromBoot := n.cache.Pipelines.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	status := strings.ToLower(strings.TrimSpace(ch.String("status")))
 	projectID := ch.Int64("project_id")
 	if projectID <= 0 {
@@ -43,7 +44,7 @@ func (n *Normalizer) handlePipeline(tc *txContext, ch pgcdc.RowChange) (event.En
 		SHA:       sha,
 	})
 
-	if existed && prev.Status == status {
+	if existed && !futureBoot && prev.Status == status {
 		n.drop("p_ci_pipelines", "unchanged_state")
 		return event.Envelope{}, false
 	}
@@ -71,7 +72,7 @@ func (n *Normalizer) handlePipeline(tc *txContext, ch pgcdc.RowChange) (event.En
 	}
 
 	var tr *event.Transition
-	if existed && prev.Status != "" {
+	if existed && !futureBoot && prev.Status != "" {
 		tr = &event.Transition{From: prev.Status, To: status}
 	}
 
@@ -113,7 +114,8 @@ func (n *Normalizer) handleCIRef(tc *txContext, ch pgcdc.RowChange) (event.Envel
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.CIRefs.Get(id)
+	prev, existed, fromBoot := n.cache.CIRefs.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.CIRefState{
 		ID:        id,
 		ProjectID: ch.Int64("project_id"),
@@ -128,29 +130,55 @@ func (n *Normalizer) handleCIRef(tc *txContext, ch pgcdc.RowChange) (event.Envel
 	}
 	n.cache.CIRefs.Set(id, cur)
 
-	if ch.Op != pgcdc.OpUpdate || !existed || prev.Status == cur.Status {
+	if ch.Op != pgcdc.OpUpdate {
 		n.drop("ci_refs", "unchanged_state")
 		return event.Envelope{}, false
 	}
 
 	// GitLab Ci::Ref status enum:
 	// 0 = unknown, 1 = success, 2 = failed, 3 = fixed, 4 = broken, 5 = still_failing
-	prevFailing := ciRefIsFailing(prev.Status)
-	curFailing := ciRefIsFailing(cur.Status)
-	prevPassing := ciRefIsPassing(prev.Status)
-	curPassing := ciRefIsPassing(cur.Status)
-
 	var verb string
-	switch {
-	case !prevFailing && curFailing:
-		verb = "broken"
-	case prevFailing && curPassing:
-		verb = "recovered"
-	case !prevPassing && curPassing && cur.Status == 3: // fixed
-		verb = "recovered"
-	default:
-		n.drop("ci_refs", "non_flip_transition")
-		return event.Envelope{}, false
+	var tr *event.Transition
+
+	if futureBoot {
+		// During crash-recovery WAL replay, GitLab's own transition states (`broken`, `failed`, `fixed`)
+		// let us emit accurately without relying on the post-crash bootstrap snapshot.
+		switch cur.Status {
+		case 2, 4:
+			verb = "broken"
+			tr = &event.Transition{From: "passing", To: ciRefStatusName(cur.Status)}
+		case 3:
+			verb = "recovered"
+			tr = &event.Transition{From: "failing", To: "fixed"}
+		default:
+			n.drop("ci_refs", "non_flip_transition")
+			return event.Envelope{}, false
+		}
+	} else {
+		if !existed || prev.Status == cur.Status {
+			n.drop("ci_refs", "unchanged_state")
+			return event.Envelope{}, false
+		}
+		prevFailing := ciRefIsFailing(prev.Status)
+		curFailing := ciRefIsFailing(cur.Status)
+		prevPassing := ciRefIsPassing(prev.Status)
+		curPassing := ciRefIsPassing(cur.Status)
+
+		switch {
+		case !prevFailing && curFailing:
+			verb = "broken"
+		case prevFailing && curPassing:
+			verb = "recovered"
+		case !prevPassing && curPassing && cur.Status == 3: // fixed
+			verb = "recovered"
+		default:
+			n.drop("ci_refs", "non_flip_transition")
+			return event.Envelope{}, false
+		}
+		tr = &event.Transition{
+			From: ciRefStatusName(prev.Status),
+			To:   ciRefStatusName(cur.Status),
+		}
 	}
 
 	projPath := n.cache.ResolveProjectPath(cur.ProjectID)
@@ -166,10 +194,7 @@ func (n *Normalizer) handleCIRef(tc *txContext, ch pgcdc.RowChange) (event.Envel
 		Domain:      "ref",
 		Verb:        verb,
 		Entity:      n.projectEntity("ci_ref", cur.ID, 0, cur.ProjectID, ""),
-		Transition: &event.Transition{
-			From: ciRefStatusName(prev.Status),
-			To:   ciRefStatusName(cur.Status),
-		},
+		Transition:  tr,
 		Fields: map[string]any{
 			"ref_path": cur.RefPath,
 		},
@@ -219,11 +244,12 @@ func (n *Normalizer) handleCIBuild(tc *txContext, ch pgcdc.RowChange) (event.Env
 	}
 
 	status := strings.ToLower(strings.TrimSpace(ch.String("status")))
-	prevStatus, existed := n.cache.Builds.Get(id)
+	prevStatus, existed, fromBoot := n.cache.Builds.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	if status != "" {
 		n.cache.Builds.Set(id, status)
 	}
-	if existed && prevStatus == status {
+	if existed && !futureBoot && prevStatus == status {
 		n.drop("p_ci_builds", "unchanged_status")
 		return event.Envelope{}, false
 	}
@@ -242,7 +268,7 @@ func (n *Normalizer) handleCIBuild(tc *txContext, ch pgcdc.RowChange) (event.Env
 	}
 
 	var transition *event.Transition
-	if existed && prevStatus != "" {
+	if existed && !futureBoot && prevStatus != "" {
 		transition = &event.Transition{From: prevStatus, To: status}
 	}
 
@@ -342,7 +368,8 @@ func (n *Normalizer) handleDeployment(tc *txContext, ch pgcdc.RowChange) (event.
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.Deployments.Get(id)
+	prev, existed, fromBoot := n.cache.Deployments.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.DeploymentState{
 		ID:            id,
 		ProjectID:     ch.Int64("project_id"),
@@ -365,7 +392,7 @@ func (n *Normalizer) handleDeployment(tc *txContext, ch pgcdc.RowChange) (event.
 	}
 	n.cache.Deployments.Set(id, cur)
 
-	if existed && prev.Status == cur.Status {
+	if existed && !futureBoot && prev.Status == cur.Status {
 		n.drop("deployments", "unchanged_state")
 		return event.Envelope{}, false
 	}
@@ -380,7 +407,7 @@ func (n *Normalizer) handleDeployment(tc *txContext, ch pgcdc.RowChange) (event.
 	env, _ := n.cache.Environments.Get(cur.EnvironmentID)
 	projPath := n.cache.ResolveProjectPath(cur.ProjectID)
 	var tr *event.Transition
-	if existed {
+	if existed && !futureBoot {
 		tr = &event.Transition{
 			From: deploymentStatusName(prev.Status),
 			To:   verb,
@@ -514,7 +541,8 @@ func (n *Normalizer) handleTerraformState(tc *txContext, ch pgcdc.RowChange) (ev
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.TerraformStates.Get(id)
+	prev, existed, fromBoot := n.cache.TerraformStates.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.TerraformState{
 		ID:        id,
 		ProjectID: ch.Int64("project_id"),
@@ -529,14 +557,20 @@ func (n *Normalizer) handleTerraformState(tc *txContext, ch pgcdc.RowChange) (ev
 	}
 	n.cache.TerraformStates.Set(id, cur)
 
-	if ch.Op != pgcdc.OpUpdate || !existed || prev.LockXID == cur.LockXID {
+	if ch.Op != pgcdc.OpUpdate || (!futureBoot && (!existed || prev.LockXID == cur.LockXID)) {
 		n.drop("terraform_states", "unchanged_state")
 		return event.Envelope{}, false
 	}
 
 	var verb, fromState, toState string
 	lockXID := cur.LockXID
-	if prev.LockXID == "" && cur.LockXID != "" {
+	if futureBoot {
+		if cur.LockXID != "" {
+			verb, fromState, toState = "state_locked", "unlocked", "locked"
+		} else {
+			verb, fromState, toState = "state_unlocked", "locked", "unlocked"
+		}
+	} else if prev.LockXID == "" && cur.LockXID != "" {
 		verb, fromState, toState = "state_locked", "unlocked", "locked"
 	} else if prev.LockXID != "" && cur.LockXID == "" {
 		verb, fromState, toState = "state_unlocked", "locked", "unlocked"
@@ -584,7 +618,8 @@ func (n *Normalizer) handlePackage(tc *txContext, ch pgcdc.RowChange) (event.Env
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.Packages.Get(id)
+	prev, existed, fromBoot := n.cache.Packages.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.PackageState{
 		ID:          id,
 		ProjectID:   ch.Int64("project_id"),
@@ -606,7 +641,7 @@ func (n *Normalizer) handlePackage(tc *txContext, ch pgcdc.RowChange) (event.Env
 
 	// Emit on INSERT with default status (0), or on UPDATE transitioning into status 0 (default).
 	emit := (ch.Op == pgcdc.OpInsert && cur.Status == 0) ||
-		(ch.Op == pgcdc.OpUpdate && cur.Status == 0 && existed && prev.Status != 0)
+		(ch.Op == pgcdc.OpUpdate && cur.Status == 0 && (futureBoot || (existed && prev.Status != 0)))
 	if !emit {
 		n.drop("packages_packages", "unchanged_or_non_default_status")
 		return event.Envelope{}, false
@@ -751,7 +786,8 @@ func (n *Normalizer) handleRemoteMirror(tc *txContext, ch pgcdc.RowChange) (even
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.RemoteMirrors.Get(id)
+	prev, existed, fromBoot := n.cache.RemoteMirrors.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.RemoteMirrorState{
 		ID:                    id,
 		ProjectID:             ch.Int64("project_id"),
@@ -767,7 +803,7 @@ func (n *Normalizer) handleRemoteMirror(tc *txContext, ch pgcdc.RowChange) (even
 	}
 	n.cache.RemoteMirrors.Set(id, cur)
 
-	if ch.Op != pgcdc.OpUpdate || !existed || prev.UpdateStatus == cur.UpdateStatus {
+	if ch.Op != pgcdc.OpUpdate || (!futureBoot && (!existed || prev.UpdateStatus == cur.UpdateStatus)) {
 		n.drop("remote_mirrors", "unchanged_state")
 		return event.Envelope{}, false
 	}
@@ -793,6 +829,11 @@ func (n *Normalizer) handleRemoteMirror(tc *txContext, ch pgcdc.RowChange) (even
 		fields["last_error"] = le
 	}
 
+	var tr *event.Transition
+	if existed && !futureBoot {
+		tr = &event.Transition{From: prev.UpdateStatus, To: cur.UpdateStatus}
+	}
+
 	return event.New(event.BuildParams{
 		ID:          n.nextID(tc),
 		SourceURL:   n.externalURL,
@@ -805,7 +846,7 @@ func (n *Normalizer) handleRemoteMirror(tc *txContext, ch pgcdc.RowChange) (even
 		Domain:      "mirror",
 		Verb:        verb,
 		Entity:      n.projectEntity("remote_mirror", id, 0, cur.ProjectID, "-/settings/repository"),
-		Transition:  &event.Transition{From: prev.UpdateStatus, To: cur.UpdateStatus},
+		Transition:  tr,
 		Fields:      fields,
 	}), true
 }

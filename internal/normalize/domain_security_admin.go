@@ -20,7 +20,8 @@ func (n *Normalizer) handlePAT(tc *txContext, ch pgcdc.RowChange) (event.Envelop
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.PATs.Get(id)
+	prev, existed, fromBoot := n.cache.PATs.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.PATState{
 		ID:      id,
 		UserID:  ch.Int64("user_id"),
@@ -41,7 +42,7 @@ func (n *Normalizer) handlePAT(tc *txContext, ch pgcdc.RowChange) (event.Envelop
 	case pgcdc.OpInsert:
 		verb = "created"
 	case pgcdc.OpUpdate:
-		if cur.Revoked && (!existed || !prev.Revoked) {
+		if cur.Revoked && (futureBoot || !existed || !prev.Revoked) {
 			verb = "revoked"
 			tr = &event.Transition{From: "active", To: "revoked"}
 		} else {
@@ -122,7 +123,8 @@ func (n *Normalizer) handleOAuthToken(tc *txContext, ch pgcdc.RowChange) (event.
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.OAuthTokens.Get(id)
+	prev, existed, fromBoot := n.cache.OAuthTokens.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	revoked := ch.HasNonNull("revoked_at")
 	cur := cache.OAuthTokenState{
 		ID:              id,
@@ -144,7 +146,7 @@ func (n *Normalizer) handleOAuthToken(tc *txContext, ch pgcdc.RowChange) (event.
 	case pgcdc.OpInsert:
 		verb = "created"
 	case pgcdc.OpUpdate:
-		if cur.Revoked && (!existed || !prev.Revoked) {
+		if cur.Revoked && (futureBoot || !existed || !prev.Revoked) {
 			verb = "revoked"
 			tr = &event.Transition{From: "active", To: "revoked"}
 		} else {
@@ -259,7 +261,8 @@ func (n *Normalizer) handleGPGSignature(tc *txContext, ch pgcdc.RowChange) (even
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.GPGSignatures.Get(id)
+	prev, existed, fromBoot := n.cache.GPGSignatures.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.GPGSignatureState{
 		ID:                 id,
 		ProjectID:          ch.Int64("project_id"),
@@ -270,14 +273,14 @@ func (n *Normalizer) handleGPGSignature(tc *txContext, ch pgcdc.RowChange) (even
 	}
 	n.cache.GPGSignatures.Set(id, cur)
 
-	if ch.Op == pgcdc.OpUpdate && existed && prev.VerificationStatus == cur.VerificationStatus {
+	if ch.Op == pgcdc.OpUpdate && existed && !futureBoot && prev.VerificationStatus == cur.VerificationStatus {
 		n.drop("gpg_signatures", "unchanged_state")
 		return event.Envelope{}, false
 	}
 
 	commitSHA := ch.ByteaHex("commit_sha")
 	var tr *event.Transition
-	if ch.Op == pgcdc.OpUpdate && existed {
+	if ch.Op == pgcdc.OpUpdate && existed && !futureBoot {
 		tr = &event.Transition{
 			From: gpgStatusName(prev.VerificationStatus),
 			To:   gpgStatusName(cur.VerificationStatus),
@@ -409,7 +412,8 @@ func (n *Normalizer) handleClusterAgentToken(tc *txContext, ch pgcdc.RowChange) 
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.ClusterAgentTokens.Get(id)
+	prev, existed, fromBoot := n.cache.ClusterAgentTokens.GetWithOrigin(id)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.ClusterAgentTokenState{
 		ID:        id,
 		AgentID:   ch.Int64("agent_id"),
@@ -434,18 +438,27 @@ func (n *Normalizer) handleClusterAgentToken(tc *txContext, ch pgcdc.RowChange) 
 	case pgcdc.OpInsert:
 		verb = "created"
 	case pgcdc.OpUpdate:
-		if existed && prev.Status == cur.Status {
+		if futureBoot {
+			if cur.Status == 1 {
+				verb = "revoked"
+				tr = &event.Transition{From: "active", To: "revoked"}
+			} else {
+				n.drop("cluster_agent_tokens", "unchanged_state")
+				return event.Envelope{}, false
+			}
+		} else if existed && prev.Status == cur.Status {
 			n.drop("cluster_agent_tokens", "unchanged_state")
 			return event.Envelope{}, false
-		}
-		if cur.Status == 1 {
-			verb = "revoked"
 		} else {
-			verb = "created"
-		}
-		tr = &event.Transition{
-			From: kasTokenStatusName(prev.Status),
-			To:   kasTokenStatusName(cur.Status),
+			if cur.Status == 1 {
+				verb = "revoked"
+			} else {
+				verb = "created"
+			}
+			tr = &event.Transition{
+				From: kasTokenStatusName(prev.Status),
+				To:   kasTokenStatusName(cur.Status),
+			}
 		}
 	}
 
@@ -506,7 +519,8 @@ func (n *Normalizer) handleMember(tc *txContext, ch pgcdc.RowChange) (event.Enve
 		verb = "added"
 
 	case pgcdc.OpUpdate:
-		prev, existed := n.cache.Members.Get(id)
+		prev, existed, fromBoot := n.cache.Members.GetWithOrigin(id)
+		futureBoot := tc.isFutureBootstrap(fromBoot)
 		cur = cache.MemberState{
 			ID:          id,
 			SourceType:  ch.String("source_type"),
@@ -524,12 +538,12 @@ func (n *Normalizer) handleMember(tc *txContext, ch pgcdc.RowChange) (event.Enve
 			cur.UserID = prev.UserID
 		}
 		n.cache.Members.Set(id, cur)
-		if existed && prev.AccessLevel == cur.AccessLevel {
+		if existed && !futureBoot && prev.AccessLevel == cur.AccessLevel {
 			n.drop("members", "unchanged_state")
 			return event.Envelope{}, false
 		}
 		verb = "updated"
-		if existed {
+		if existed && !futureBoot {
 			tr = &event.Transition{
 				From: accessLevelName(prev.AccessLevel),
 				To:   accessLevelName(cur.AccessLevel),
@@ -898,7 +912,8 @@ func (n *Normalizer) handleProjectSettings(tc *txContext, ch pgcdc.RowChange) (e
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.ProjectSettings.Get(projectID)
+	prev, existed, fromBoot := n.cache.ProjectSettings.GetWithOrigin(projectID)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.ProjectSettingsState{
 		ProjectID:                 projectID,
 		AllowMergeWithoutPipeline: ch.Bool("allow_merge_without_pipeline"),
@@ -906,7 +921,7 @@ func (n *Normalizer) handleProjectSettings(tc *txContext, ch pgcdc.RowChange) (e
 	}
 	n.cache.ProjectSettings.Set(projectID, cur)
 
-	if ch.Op != pgcdc.OpUpdate || !existed || prev == cur {
+	if ch.Op != pgcdc.OpUpdate || (!futureBoot && (!existed || prev == cur)) {
 		n.drop("project_settings", "unchanged_state")
 		return event.Envelope{}, false
 	}
@@ -936,7 +951,8 @@ func (n *Normalizer) handleProjectCICDSettings(tc *txContext, ch pgcdc.RowChange
 		return event.Envelope{}, false
 	}
 
-	prev, existed := n.cache.ProjectCICDSettings.Get(projectID)
+	prev, existed, fromBoot := n.cache.ProjectCICDSettings.GetWithOrigin(projectID)
+	futureBoot := tc.isFutureBootstrap(fromBoot)
 	cur := cache.ProjectCICDSettingsState{
 		ProjectID:                              projectID,
 		JobTokenScopeEnabled:                   ch.Bool("job_token_scope_enabled"),
@@ -947,7 +963,7 @@ func (n *Normalizer) handleProjectCICDSettings(tc *txContext, ch pgcdc.RowChange
 	}
 	n.cache.ProjectCICDSettings.Set(projectID, cur)
 
-	if ch.Op != pgcdc.OpUpdate || !existed || prev == cur {
+	if ch.Op != pgcdc.OpUpdate || (!futureBoot && (!existed || prev == cur)) {
 		n.drop("project_ci_cd_settings", "unchanged_state")
 		return event.Envelope{}, false
 	}
@@ -1190,7 +1206,8 @@ func (n *Normalizer) handleRunner(tc *txContext, ch pgcdc.RowChange) (event.Enve
 		verb = "registered"
 
 	case pgcdc.OpUpdate:
-		prev, existed := n.cache.Runners.Get(id)
+		prev, existed, fromBoot := n.cache.Runners.GetWithOrigin(id)
+		futureBoot := tc.isFutureBootstrap(fromBoot)
 		cur = cache.RunnerState{
 			ID:     id,
 			Name:   ch.String("name"),
@@ -1201,7 +1218,7 @@ func (n *Normalizer) handleRunner(tc *txContext, ch pgcdc.RowChange) (event.Enve
 			cur.Name = prev.Name
 		}
 		n.cache.Runners.Set(id, cur)
-		if !existed || (prev.Active == cur.Active && prev.Locked == cur.Locked) {
+		if !futureBoot && (!existed || (prev.Active == cur.Active && prev.Locked == cur.Locked)) {
 			n.drop("instance_type_ci_runners", "unchanged_state")
 			return event.Envelope{}, false
 		}

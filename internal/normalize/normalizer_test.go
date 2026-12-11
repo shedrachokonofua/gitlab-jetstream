@@ -594,3 +594,73 @@ func TestDomain6SecurityAndAdminAndNoSecretLeakage(t *testing.T) {
 		t.Errorf("unexpected slot_reset subject: %q", resetEv.NATSSubject)
 	}
 }
+
+func TestCrashRestartBootstrapReplaySemantics(t *testing.T) {
+	norm, store, _ := newTestNormalizer()
+
+	// Simulate BootstrapCache reading post-crash state at snapshot LSN 5000.
+	store.Pipelines.SetBootstrapped(50, cache.PipelineState{ID: 50, ProjectID: 14, Status: "failed", Ref: "main", SHA: "aaa"})
+	store.Pipelines.SetBootstrapped(51, cache.PipelineState{ID: 51, ProjectID: 14, Status: "success", Ref: "main", SHA: "bbb"})
+	store.CIRefs.SetBootstrapped(1, cache.CIRefState{ID: 1, ProjectID: 14, Status: 4, RefPath: "refs/heads/main"})          // broken
+	store.CIRefs.SetBootstrapped(2, cache.CIRefState{ID: 2, ProjectID: 14, Status: 3, RefPath: "refs/heads/release"})       // fixed
+	store.CIRefs.SetBootstrapped(3, cache.CIRefState{ID: 3, ProjectID: 14, Status: 5, RefPath: "refs/heads/still-broken"})  // still_failing (must stay quiet)
+	store.Deployments.SetBootstrapped(70, cache.DeploymentState{ID: 70, ProjectID: 14, EnvironmentID: 3, Status: 2, Ref: "main", SHA: "aaa"})
+	store.TerraformStates.SetBootstrapped(1, cache.TerraformState{ID: 1, ProjectID: 15, Name: "prod", LockXID: "lock-123"})
+	store.PATs.SetBootstrapped(9, cache.PATState{ID: 9, UserID: 2, Name: "deploy", Revoked: true})
+	store.SetBootstrapLSN(5000)
+
+	// 1. WAL replay at FinalLSN 4500 <= 5000 must emit all post-crash transitions despite matching bootstrap state.
+	evs := norm.NormalizeTx(pgcdc.Transaction{
+		FinalLSN: pglogrepl.LSN(4500),
+		Changes: []pgcdc.RowChange{
+			{Table: "p_ci_pipelines", Op: pgcdc.OpUpdate, Columns: cols("id", "50", "project_id", "14", "status", "failed", "ref", "main", "sha", "aaa")},
+			{Table: "ci_refs", Op: pgcdc.OpUpdate, Columns: cols("id", "1", "project_id", "14", "status", "4", "ref_path", "refs/heads/main")},
+			{Table: "ci_refs", Op: pgcdc.OpUpdate, Columns: cols("id", "2", "project_id", "14", "status", "3", "ref_path", "refs/heads/release")},
+			{Table: "ci_refs", Op: pgcdc.OpUpdate, Columns: cols("id", "3", "project_id", "14", "status", "5", "ref_path", "refs/heads/still-broken")},
+			{Table: "deployments", Op: pgcdc.OpUpdate, Columns: cols("id", "70", "iid", "5", "project_id", "14", "environment_id", "3", "status", "2", "ref", "main", "sha", "aaa")},
+			{Table: "terraform_states", Op: pgcdc.OpUpdate, Columns: cols("id", "1", "project_id", "15", "name", "prod", "lock_xid", "lock-123")},
+			{Table: "personal_access_tokens", Op: pgcdc.OpUpdate, Columns: cols("id", "9", "user_id", "2", "name", "deploy", "revoked", "true")},
+		},
+	})
+
+	wantSubjects := []string{
+		"gitlab.acme.platform.api.pipeline.failed",
+		"gitlab.acme.platform.api.ref.broken",
+		"gitlab.acme.platform.api.ref.recovered",
+		"gitlab.acme.platform.api.deployment.success",
+		"gitlab.acme.platform.infra.terraform.state_locked",
+		"gitlab.security.pat.revoked",
+	}
+	if len(evs) != len(wantSubjects) {
+		t.Fatalf("expected %d replayed transition events, got %d (%+v)", len(wantSubjects), len(evs), evs)
+	}
+	for i, want := range wantSubjects {
+		if evs[i].NATSSubject != want {
+			t.Errorf("replay event[%d] subject = %q, want %q", i, evs[i].NATSSubject, want)
+		}
+	}
+
+	// 2. Subsequent churn on pipeline 50 STILL inside replay window (4600 <= 5000) must be dropped
+	// because pipeline 50 is now WAL-observed (fromBootstrap == false).
+	evs = norm.NormalizeTx(pgcdc.Transaction{
+		FinalLSN: pglogrepl.LSN(4600),
+		Changes: []pgcdc.RowChange{
+			{Table: "p_ci_pipelines", Op: pgcdc.OpUpdate, Columns: cols("id", "50", "project_id", "14", "status", "failed", "ref", "main", "sha", "aaa")},
+		},
+	})
+	if len(evs) != 0 {
+		t.Fatalf("expected second churn update on already-replayed pipeline 50 to be dropped, got %d", len(evs))
+	}
+
+	// 3. Once WAL advances past bootstrapLSN (5500 > 5000), untouched bootstrapped pipeline 51
+	// with unchanged status 'success' must be dropped as unchanged_state.
+	evs = norm.NormalizeTx(pgcdc.Transaction{
+		FinalLSN: pglogrepl.LSN(5500),
+		Changes: []pgcdc.RowChange{
+			{Table: "p_ci_pipelines", Op: pgcdc.OpUpdate, Columns: cols("id", "51", "project_id", "14", "status", "success", "ref", "main", "sha", "bbb")},
+		},
+	})
+	if len(evs) != 0 {
+		t.Fatalf("expected post-bootstrap churn on pipeline 51 to be dropped, got %d", len(evs))
+	}
+}
