@@ -938,11 +938,12 @@ func (n *Normalizer) handleProjectCICDSettings(tc *txContext, ch pgcdc.RowChange
 
 	prev, existed := n.cache.ProjectCICDSettings.Get(projectID)
 	cur := cache.ProjectCICDSettingsState{
-		ProjectID:                    projectID,
-		JobTokenScopeEnabled:         ch.Bool("job_token_scope_enabled"),
-		InboundJobTokenScopeEnabled:  ch.Bool("inbound_job_token_scope_enabled"),
-		MergeTrainsEnabled:           ch.Bool("merge_trains_enabled"),
-		ProtectMergeRequestPipelines: ch.Bool("protect_merge_request_pipelines"),
+		ProjectID:                              projectID,
+		JobTokenScopeEnabled:                   ch.Bool("job_token_scope_enabled"),
+		InboundJobTokenScopeEnabled:            ch.Bool("inbound_job_token_scope_enabled"),
+		MergeTrainsEnabled:                     ch.Bool("merge_trains_enabled"),
+		MergePipelinesEnabled:                  ch.Bool("merge_pipelines_enabled"),
+		AllowForkPipelinesToRunInParentProject: ch.Bool("allow_fork_pipelines_to_run_in_parent_project"),
 	}
 	n.cache.ProjectCICDSettings.Set(projectID, cur)
 
@@ -964,10 +965,11 @@ func (n *Normalizer) handleProjectCICDSettings(tc *txContext, ch pgcdc.RowChange
 		Verb:        "updated",
 		Entity:      n.projectEntity("project_ci_cd_settings", projectID, 0, projectID, "-/settings/ci_cd"),
 		Fields: map[string]any{
-			"job_token_scope_enabled":         cur.JobTokenScopeEnabled,
-			"inbound_job_token_scope_enabled": cur.InboundJobTokenScopeEnabled,
-			"merge_trains_enabled":            cur.MergeTrainsEnabled,
-			"protect_merge_request_pipelines": cur.ProtectMergeRequestPipelines,
+			"job_token_scope_enabled":                       cur.JobTokenScopeEnabled,
+			"inbound_job_token_scope_enabled":               cur.InboundJobTokenScopeEnabled,
+			"merge_trains_enabled":                          cur.MergeTrainsEnabled,
+			"merge_pipelines_enabled":                       cur.MergePipelinesEnabled,
+			"allow_fork_pipelines_to_run_in_parent_project": cur.AllowForkPipelinesToRunInParentProject,
 		},
 	}), true
 }

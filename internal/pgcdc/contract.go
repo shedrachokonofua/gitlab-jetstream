@@ -249,7 +249,7 @@ func TableSpecs() []TableSpec {
 		},
 		{
 			Name:    "ci_variables",
-			Columns: []string{"id", "project_id", "key", "environment_scope", "protected", "masked", "hidden", "variable_type", "created_at", "updated_at"},
+			Columns: []string{"id", "project_id", "key", "environment_scope", "protected", "masked", "hidden", "variable_type"},
 		},
 		{
 			Name:    "ci_group_variables",
@@ -265,7 +265,7 @@ func TableSpecs() []TableSpec {
 		},
 		{
 			Name:    "project_ci_cd_settings",
-			Columns: []string{"id", "project_id", "job_token_scope_enabled", "inbound_job_token_scope_enabled", "merge_trains_enabled", "protect_merge_request_pipelines"},
+			Columns: []string{"id", "project_id", "job_token_scope_enabled", "inbound_job_token_scope_enabled", "merge_trains_enabled", "merge_pipelines_enabled", "allow_fork_pipelines_to_run_in_parent_project"},
 		},
 		{
 			Name:     "instance_type_ci_runners",
@@ -274,7 +274,7 @@ func TableSpecs() []TableSpec {
 		},
 		{
 			Name:     "instance_type_ci_runner_machines",
-			Columns:  []string{"id", "runner_id", "version", "platform", "architecture", "executor_type", "created_at", "updated_at"},
+			Columns:  []string{"id", "runner_type", "runner_id", "version", "platform", "architecture", "executor_type", "created_at", "updated_at"},
 			Optional: true,
 		},
 		{

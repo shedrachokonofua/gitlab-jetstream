@@ -225,11 +225,12 @@ type ProjectSettingsState struct {
 
 // ProjectCICDSettingsState tracks security-relevant toggles on project_ci_cd_settings.
 type ProjectCICDSettingsState struct {
-	ProjectID                    int64
-	JobTokenScopeEnabled         bool
-	InboundJobTokenScopeEnabled  bool
-	MergeTrainsEnabled           bool
-	ProtectMergeRequestPipelines bool
+	ProjectID                              int64
+	JobTokenScopeEnabled                   bool
+	InboundJobTokenScopeEnabled            bool
+	MergeTrainsEnabled                     bool
+	MergePipelinesEnabled                  bool
+	AllowForkPipelinesToRunInParentProject bool
 }
 
 // RunnerState tracks runner active/locked metadata (never token_encrypted).

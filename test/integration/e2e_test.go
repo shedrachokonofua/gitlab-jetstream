@@ -363,8 +363,6 @@ CREATE TABLE public.ci_variables (
 	masked boolean DEFAULT false,
 	hidden boolean DEFAULT false,
 	variable_type smallint DEFAULT 1,
-	created_at timestamptz DEFAULT now(),
-	updated_at timestamptz DEFAULT now(),
 	encrypted_value text,
 	encrypted_value_salt varchar,
 	encrypted_value_iv varchar
@@ -382,7 +380,7 @@ CREATE TABLE public.ci_variables (
 		"merge_requests": true, "merge_request_diffs": true, "merge_request_diff_files": true,
 		"p_ci_pipelines": true, "p_ci_builds": true,
 		"personal_access_tokens": true, "personal_access_token_last_used_ips": true,
-		"ci_variables": true,
+		"ci_variables":          true,
 		"agent_activity_events": true, // Optional: true and intentionally NOT created above
 	}
 	var subsetSpecs []pgcdc.TableSpec

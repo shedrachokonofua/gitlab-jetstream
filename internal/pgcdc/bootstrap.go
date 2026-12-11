@@ -510,16 +510,16 @@ func BootstrapCache(ctx context.Context, conn *pgx.Conn, store *cache.Store, max
 			rows.Close()
 		}
 	}
-	if hasCols("project_ci_cd_settings", "project_id", "job_token_scope_enabled", "inbound_job_token_scope_enabled", "merge_trains_enabled", "protect_merge_request_pipelines") {
+	if hasCols("project_ci_cd_settings", "project_id", "job_token_scope_enabled", "inbound_job_token_scope_enabled", "merge_trains_enabled", "merge_pipelines_enabled", "allow_fork_pipelines_to_run_in_parent_project") {
 		rows, err := conn.Query(ctx,
-			`SELECT project_id, COALESCE(job_token_scope_enabled, false), COALESCE(inbound_job_token_scope_enabled, false), COALESCE(merge_trains_enabled, false), COALESCE(protect_merge_request_pipelines, false) FROM public.project_ci_cd_settings ORDER BY id DESC LIMIT $1`,
+			`SELECT project_id, COALESCE(job_token_scope_enabled, false), COALESCE(inbound_job_token_scope_enabled, false), COALESCE(merge_trains_enabled, false), COALESCE(merge_pipelines_enabled, false), COALESCE(allow_fork_pipelines_to_run_in_parent_project, false) FROM public.project_ci_cd_settings ORDER BY id DESC LIMIT $1`,
 			maxPerKind)
 		if err != nil {
 			logger.Warn("bootstrap query failed", "table", "project_ci_cd_settings", "err", err)
 		} else {
 			for rows.Next() {
 				var cs cache.ProjectCICDSettingsState
-				if err := rows.Scan(&cs.ProjectID, &cs.JobTokenScopeEnabled, &cs.InboundJobTokenScopeEnabled, &cs.MergeTrainsEnabled, &cs.ProtectMergeRequestPipelines); err == nil {
+				if err := rows.Scan(&cs.ProjectID, &cs.JobTokenScopeEnabled, &cs.InboundJobTokenScopeEnabled, &cs.MergeTrainsEnabled, &cs.MergePipelinesEnabled, &cs.AllowForkPipelinesToRunInParentProject); err == nil {
 					store.ProjectCICDSettings.Set(cs.ProjectID, cs)
 				}
 			}
