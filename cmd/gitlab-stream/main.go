@@ -282,7 +282,7 @@ func runVerify(args []string, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "  - %s.%s (optional=%v)\n", mm.Table, mm.Column, mm.Optional)
 	}
 	if cfg.NATS.Mode == "nats" {
-		_, _ = fmt.Fprintf(stdout, "NATS connected:      %v (%s / stream=%s)\n", rep.NATSConnected, cfg.NATS.URL, cfg.NATS.StreamName)
+		_, _ = fmt.Fprintf(stdout, "NATS connected:      %v (%s / stream=%s found=%v)\n", rep.NATSConnected, cfg.NATS.URL, cfg.NATS.StreamName, rep.NATSStreamFound)
 	}
 
 	if !rep.OK(cfg.NATS.Mode) {

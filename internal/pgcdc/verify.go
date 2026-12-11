@@ -2,10 +2,12 @@ package pgcdc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/shdrch/gitlab-stream/internal/config"
 	"github.com/shdrch/gitlab-stream/internal/metrics"
@@ -31,6 +33,7 @@ type VerifyReport struct {
 	SchemaMismatches   []SchemaMismatch
 	NATSConnected      bool
 	NATSStreamFound    bool
+	NATSStreamRequired bool
 }
 
 // OK returns true if all required preflight checks passed.
@@ -43,7 +46,7 @@ func (r VerifyReport) OK(natsMode string) bool {
 			return false
 		}
 	}
-	if natsMode == "nats" && !r.NATSConnected {
+	if natsMode == "nats" && (!r.NATSConnected || (r.NATSStreamRequired && !r.NATSStreamFound)) {
 		return false
 	}
 	return true
@@ -133,13 +136,23 @@ func VerifyPreflight(ctx context.Context, cfg config.Config, m *metrics.Metrics,
 	rep.SchemaMismatches = mismatches
 
 	if cfg.NATS.Mode == "nats" {
-		ns, err := sink.NewNATSSink(ctx, cfg.NATS, nil, logger)
+		rep.NATSStreamRequired = !cfg.NATS.ManageStreamEnabled()
+		nc, err := sink.ConnectNATS(cfg.NATS, logger, nil, nil)
 		if err != nil {
-			return rep, fmt.Errorf("verify NATS JetStream: %w", err)
+			return rep, fmt.Errorf("verify NATS connection: %w", err)
 		}
-		rep.NATSConnected = ns.Ready()
-		rep.NATSStreamFound = true
-		_ = ns.Close()
+		defer nc.Close()
+
+		rep.NATSConnected = nc.IsConnected()
+		js, err := jetstream.New(nc)
+		if err != nil {
+			return rep, fmt.Errorf("initialize JetStream client: %w", err)
+		}
+		if _, err := js.Stream(ctx, cfg.NATS.StreamName); err == nil {
+			rep.NATSStreamFound = true
+		} else if !errors.Is(err, jetstream.ErrStreamNotFound) {
+			return rep, fmt.Errorf("lookup JetStream stream %q: %w", cfg.NATS.StreamName, err)
+		}
 	}
 
 	return rep, nil

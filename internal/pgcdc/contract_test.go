@@ -75,6 +75,9 @@ func TestNoForbiddenSecretColumnsInContract(t *testing.T) {
 	if strings.Contains(sql, `"token_encrypted"`) {
 		t.Fatalf("SECURITY VIOLATION: token_encrypted must never appear in BootstrapSQL")
 	}
+	if !strings.Contains(sql, `to_regclass('public."agent_activity_events"') IS NOT NULL`) {
+		t.Fatalf("BootstrapSQL must guard Optional tables with to_regclass")
+	}
 
 	// Check every GRANT SELECT / publication clause per table against ForbiddenColumns.
 	for table, badCols := range forbidden {

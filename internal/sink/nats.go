@@ -101,11 +101,20 @@ func buildTLSConfig(cfg config.NATSTLSConfig) (*tls.Config, error) {
 		tlsCfg.RootCAs = pool
 	}
 	if cfg.CertFile != "" && cfg.KeyFile != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
-		if err != nil {
+		certFile, keyFile := cfg.CertFile, cfg.KeyFile
+		// Validate keypair once at startup so misconfigurations fail fast.
+		if _, err := tls.LoadX509KeyPair(certFile, keyFile); err != nil {
 			return nil, fmt.Errorf("load client keypair: %w", err)
 		}
-		tlsCfg.Certificates = []tls.Certificate{cert}
+		// Reload from disk on each TLS handshake so short-lived rotated client certs
+		// (e.g. 24h mTLS certs) are picked up automatically on reconnect without restart.
+		tlsCfg.GetClientCertificate = func(_ *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+			if err != nil {
+				return nil, fmt.Errorf("reload client keypair: %w", err)
+			}
+			return &cert, nil
+		}
 	}
 	return tlsCfg, nil
 }
@@ -170,15 +179,17 @@ func NewNATSSink(ctx context.Context, cfg config.NATSConfig, m *metrics.Metrics,
 // EnsureStream creates or verifies the JetStream stream matching DESIGN.md Section 3.4.
 func EnsureStream(ctx context.Context, js jetstream.JetStream, cfg config.NATSConfig) error {
 	streamCfg := jetstream.StreamConfig{
-		Name:       cfg.StreamName,
-		Subjects:   []string{cfg.SubjectPrefix + ".>"},
-		Storage:    jetstream.FileStorage,
-		Replicas:   cfg.Replicas,
-		Retention:  jetstream.LimitsPolicy,
-		MaxAge:     cfg.MaxAge.Duration,
-		MaxBytes:   cfg.MaxBytes,
-		Discard:    jetstream.DiscardOld,
-		Duplicates: cfg.DuplicateWindow.Duration,
+		Name:        cfg.StreamName,
+		Subjects:    []string{cfg.SubjectPrefix + ".>"},
+		Storage:     jetstream.FileStorage,
+		Replicas:    cfg.Replicas,
+		Retention:   jetstream.LimitsPolicy,
+		MaxAge:      cfg.MaxAge.Duration,
+		MaxBytes:    cfg.MaxBytes,
+		Discard:     jetstream.DiscardOld,
+		Duplicates:  cfg.DuplicateWindow.Duration,
+		Compression: jetstream.S2Compression,
+		AllowDirect: true,
 	}
 
 	_, err := js.Stream(ctx, cfg.StreamName)

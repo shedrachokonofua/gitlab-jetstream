@@ -374,7 +374,8 @@ CREATE TABLE public.ci_variables (
 		t.Fatalf("create synthetic schema: %v", err)
 	}
 
-	// Build subset TableSpecs matching the tables created above and apply RenderBootstrapSQLForSpecs TWICE (proves idempotency).
+	// Build subset TableSpecs matching the tables created above PLUS a non-existent Optional table
+	// (`agent_activity_events`) to verify to_regclass guards keep bootstrap SQL idempotent on older schemas.
 	createdTables := map[string]bool{
 		"users": true, "namespaces": true, "projects": true, "routes": true,
 		"events": true, "push_event_payloads": true,
@@ -382,6 +383,7 @@ CREATE TABLE public.ci_variables (
 		"p_ci_pipelines": true, "p_ci_builds": true,
 		"personal_access_tokens": true, "personal_access_token_last_used_ips": true,
 		"ci_variables": true,
+		"agent_activity_events": true, // Optional: true and intentionally NOT created above
 	}
 	var subsetSpecs []pgcdc.TableSpec
 	for _, s := range pgcdc.TableSpecs() {
@@ -438,7 +440,25 @@ VALUES (1, 14, 'Project', 'acme/api', 'Acme / API');
 		t.Fatalf("bootstrapped project path = %q, want acme/api", got)
 	}
 
-	// Start real NATSSink against real nats-server -js.
+	// Verify that VerifyPreflight is strictly read-only and does NOT create the GITLAB stream
+	// even when manage_stream=true.
+	verifyCfg := config.Defaults()
+	verifyCfg.GitLab.ExternalURL = "https://gitlab.example.com"
+	verifyCfg.Postgres.DSN = roleDSN
+	verifyCfg.Postgres.Publication = "gitlab_stream_events"
+	verifyCfg.Postgres.SlotName = "gitlab_stream"
+	verifyCfg.NATS.URL = natsURL
+	verifyCfg.NATS.StreamName = "GITLAB"
+	verifyCfg.NATS.SubjectPrefix = "gitlab"
+	verifyRep, err := pgcdc.VerifyPreflight(ctx, verifyCfg, nil, logger)
+	if err != nil {
+		t.Fatalf("VerifyPreflight failed: %v", err)
+	}
+	if !verifyRep.NATSConnected || verifyRep.NATSStreamFound {
+		t.Fatalf("VerifyPreflight expected NATSConnected=true, NATSStreamFound=false (read-only), got %+v", verifyRep)
+	}
+
+	// Start real NATSSink against real nats-server -js (creates GITLAB stream with S2 + AllowDirect).
 	natsCfg := config.Defaults().NATS
 	natsCfg.URL = natsURL
 	natsCfg.StreamName = "GITLAB"
@@ -554,6 +574,16 @@ VALUES (1, 14, 'Project', 'acme/api', 'Acme / API');
 	stream, err := js.Stream(ctx, "GITLAB")
 	if err != nil {
 		t.Fatalf("get GITLAB stream: %v", err)
+	}
+	streamInfo, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("inspect GITLAB stream info: %v", err)
+	}
+	if streamInfo.Config.Compression != jetstream.S2Compression {
+		t.Errorf("expected GITLAB stream Compression=S2Compression, got %v", streamInfo.Config.Compression)
+	}
+	if !streamInfo.Config.AllowDirect {
+		t.Errorf("expected GITLAB stream AllowDirect=true")
 	}
 
 	wantSubjects := map[string]bool{

@@ -402,31 +402,69 @@ func RenderBootstrapSQLForSpecs(role, pub string, specs []TableSpec) string {
 
 	fmt.Fprintf(&b, "GRANT USAGE ON SCHEMA public TO %s;\n\n", quoteIdent(role))
 
-	fmt.Fprintf(&b, "-- Explicit column-level SELECT grants only (never SELECT * on sensitive tables).\n")
+	var requiredSpecs, optionalSpecs []TableSpec
 	for _, spec := range specs {
+		if spec.Optional {
+			optionalSpecs = append(optionalSpecs, spec)
+		} else {
+			requiredSpecs = append(requiredSpecs, spec)
+		}
+	}
+
+	fmt.Fprintf(&b, "-- Explicit column-level SELECT grants only (never SELECT * on sensitive tables).\n")
+	for _, spec := range requiredSpecs {
 		cols := joinQuotedIdents(spec.Columns)
 		fmt.Fprintf(&b, "GRANT SELECT (%s) ON TABLE public.%s TO %s;\n", cols, quoteIdent(spec.Name), quoteIdent(role))
 	}
+	if len(optionalSpecs) > 0 {
+		fmt.Fprintf(&b, "\n-- Optional table grants (guarded with to_regclass for older GitLab versions).\n")
+		fmt.Fprintf(&b, "DO $$\nBEGIN\n")
+		for _, spec := range optionalSpecs {
+			cols := joinQuotedIdents(spec.Columns)
+			fmt.Fprintf(&b, "  IF to_regclass('public.%s') IS NOT NULL THEN\n", quoteIdent(spec.Name))
+			fmt.Fprintf(&b, "    EXECUTE 'GRANT SELECT (%s) ON TABLE public.%s TO %s';\n", cols, quoteIdent(spec.Name), quoteIdent(role))
+			fmt.Fprintf(&b, "  END IF;\n")
+		}
+		fmt.Fprintf(&b, "END $$;\n")
+	}
 
-	fmt.Fprintf(&b, "\n-- Column-filtered & row-filtered PG 15+ publication.\n")
-	tableClauses := make([]string, 0, len(specs))
-	for _, spec := range specs {
+	fmt.Fprintf(&b, "\n-- Column-filtered PG 15+ publication.\n")
+	formatClause := func(spec TableSpec) string {
 		clause := fmt.Sprintf("public.%s (%s)", quoteIdent(spec.Name), joinQuotedIdents(spec.Columns))
 		if spec.RowFilter != "" {
 			clause += fmt.Sprintf(" WHERE (%s)", spec.RowFilter)
 		}
-		tableClauses = append(tableClauses, clause)
+		return clause
 	}
-	joinedTables := strings.Join(tableClauses, ",\n    ")
+
+	requiredClauses := make([]string, 0, len(requiredSpecs))
+	for _, spec := range requiredSpecs {
+		requiredClauses = append(requiredClauses, formatClause(spec))
+	}
+	joinedRequired := strings.Join(requiredClauses, ",\n    ")
 
 	fmt.Fprintf(&b, "DO $$\nBEGIN\n")
-	fmt.Fprintf(&b, "  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = '%s') THEN\n", pub)
-	fmt.Fprintf(&b, "    CREATE PUBLICATION %s FOR TABLE\n    %s\n    WITH (publish_via_partition_root = true);\n",
-		quoteIdent(pub), joinedTables)
-	fmt.Fprintf(&b, "  ELSE\n")
-	fmt.Fprintf(&b, "    ALTER PUBLICATION %s SET (publish_via_partition_root = true);\n", quoteIdent(pub))
-	fmt.Fprintf(&b, "    ALTER PUBLICATION %s SET TABLE\n    %s;\n", quoteIdent(pub), joinedTables)
-	fmt.Fprintf(&b, "  END IF;\n")
+	if len(requiredClauses) > 0 {
+		fmt.Fprintf(&b, "  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = '%s') THEN\n", pub)
+		fmt.Fprintf(&b, "    CREATE PUBLICATION %s FOR TABLE\n    %s\n    WITH (publish_via_partition_root = true);\n",
+			quoteIdent(pub), joinedRequired)
+		fmt.Fprintf(&b, "  ELSE\n")
+		fmt.Fprintf(&b, "    ALTER PUBLICATION %s SET (publish_via_partition_root = true);\n", quoteIdent(pub))
+		fmt.Fprintf(&b, "    ALTER PUBLICATION %s SET TABLE\n    %s;\n", quoteIdent(pub), joinedRequired)
+		fmt.Fprintf(&b, "  END IF;\n")
+	} else {
+		fmt.Fprintf(&b, "  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = '%s') THEN\n", pub)
+		fmt.Fprintf(&b, "    CREATE PUBLICATION %s WITH (publish_via_partition_root = true);\n", quoteIdent(pub))
+		fmt.Fprintf(&b, "  ELSE\n")
+		fmt.Fprintf(&b, "    ALTER PUBLICATION %s SET (publish_via_partition_root = true);\n", quoteIdent(pub))
+		fmt.Fprintf(&b, "  END IF;\n")
+	}
+	for _, spec := range optionalSpecs {
+		fmt.Fprintf(&b, "  IF to_regclass('public.%s') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = '%s' AND schemaname = 'public' AND tablename = '%s') THEN\n",
+			quoteIdent(spec.Name), pub, spec.Name)
+		fmt.Fprintf(&b, "    EXECUTE 'ALTER PUBLICATION %s ADD TABLE %s';\n", quoteIdent(pub), strings.ReplaceAll(formatClause(spec), "'", "''"))
+		fmt.Fprintf(&b, "  END IF;\n")
+	}
 	fmt.Fprintf(&b, "END $$;\n\n")
 
 	fmt.Fprintf(&b, "COMMIT;\n")

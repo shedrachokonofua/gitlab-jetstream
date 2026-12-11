@@ -70,14 +70,15 @@ func (c *Consumer) FlushedLSN() pglogrepl.LSN {
 
 // Run runs the replication loop with exponential backoff reconnect until ctx is canceled.
 func (c *Consumer) Run(ctx context.Context) error {
-	backoff := c.cfg.ReconnectMinBackoff.Duration
-	if backoff <= 0 {
-		backoff = time.Second
+	minBackoff := c.cfg.ReconnectMinBackoff.Duration
+	if minBackoff <= 0 {
+		minBackoff = time.Second
 	}
 	maxBackoff := c.cfg.ReconnectMaxBackoff.Duration
-	if maxBackoff < backoff {
+	if maxBackoff < minBackoff {
 		maxBackoff = 30 * time.Second
 	}
+	backoff := minBackoff
 
 	attempt := 0
 	for {
@@ -94,23 +95,32 @@ func (c *Consumer) Run(ctx context.Context) error {
 				return ctx.Err()
 			case <-time.After(backoff):
 			}
-			backoff *= 2
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
+			backoff = nextReconnectBackoff(backoff, maxBackoff)
 		}
 		attempt++
 
-		err := c.runOnce(ctx)
+		connectedFor, err := c.runOnce(ctx)
 		c.setConnected(false)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
-			c.logger.Error("PostgreSQL replication session ended", "err", err)
+			c.logger.Error("PostgreSQL replication session ended", "err", err, "connected_for", connectedFor)
 		}
-		// Reset backoff if we were healthy for a while inside runOnce? We reset on successful stream start.
+		// Reset exponential backoff once a session stayed healthy for at least minBackoff,
+		// so sporadic disconnects over long uptimes do not pin reconnects at maxBackoff forever.
+		if connectedFor >= minBackoff {
+			backoff = minBackoff
+		}
 	}
+}
+
+func nextReconnectBackoff(current, maxBackoff time.Duration) time.Duration {
+	next := current * 2
+	if next <= 0 || next > maxBackoff {
+		return maxBackoff
+	}
+	return next
 }
 
 func (c *Consumer) setConnected(v bool) {
@@ -124,7 +134,14 @@ func (c *Consumer) setConnected(v bool) {
 	}
 }
 
-func (c *Consumer) runOnce(ctx context.Context) error {
+func (c *Consumer) runOnce(ctx context.Context) (connectedFor time.Duration, err error) {
+	var connectedAt time.Time
+	defer func() {
+		if !connectedAt.IsZero() {
+			connectedFor = time.Since(connectedAt)
+		}
+	}()
+
 	// 1. Run startup schema verification using a standard SQL connection.
 	if err := c.checkSchemaOnConnect(ctx); err != nil {
 		c.logger.Warn("startup schema check returned error", "err", err)
@@ -133,11 +150,11 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 	// 2. Dial replication connection (`replication=database`).
 	replDSN, err := withReplicationParam(c.cfg.DSN)
 	if err != nil {
-		return fmt.Errorf("build replication DSN: %w", err)
+		return 0, fmt.Errorf("build replication DSN: %w", err)
 	}
 	conn, err := pgconn.Connect(ctx, replDSN)
 	if err != nil {
-		return fmt.Errorf("connect PG replication: %w", err)
+		return 0, fmt.Errorf("connect PG replication: %w", err)
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -147,7 +164,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 
 	sysIdent, err := pglogrepl.IdentifySystem(ctx, conn)
 	if err != nil {
-		return fmt.Errorf("IDENTIFY_SYSTEM: %w", err)
+		return 0, fmt.Errorf("IDENTIFY_SYSTEM: %w", err)
 	}
 	c.logger.Info("connected to PostgreSQL replication",
 		"system_id", sysIdent.SystemID,
@@ -159,7 +176,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 	// 3. Ensure slot exists or recover from slot invalidation.
 	startLSN, err := c.ensureSlot(ctx, conn, sysIdent.XLogPos)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// 4. Start logical replication via pgoutput.
@@ -172,20 +189,23 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 	})
 	if err != nil {
 		if isSlotInvalidatedError(err) {
-			if resetErr := c.handleSlotReset(ctx, conn, err.Error()); resetErr != nil {
-				return fmt.Errorf("handle slot reset after StartReplication: %w", resetErr)
+			newLSN, resetErr := c.handleSlotReset(ctx, conn, err.Error())
+			if resetErr != nil {
+				return 0, fmt.Errorf("handle slot reset after StartReplication: %w", resetErr)
 			}
-			// Retry StartReplication from fresh slot.
-			if err = pglogrepl.StartReplication(ctx, conn, c.cfg.SlotName, 0, pglogrepl.StartReplicationOptions{
+			startLSN = newLSN
+			// Retry StartReplication from the newly created slot's consistent point.
+			if err = pglogrepl.StartReplication(ctx, conn, c.cfg.SlotName, startLSN, pglogrepl.StartReplicationOptions{
 				PluginArgs: pluginArgs,
 			}); err != nil {
-				return fmt.Errorf("StartReplication after slot reset: %w", err)
+				return 0, fmt.Errorf("StartReplication after slot reset: %w", err)
 			}
 		} else {
-			return fmt.Errorf("StartReplication: %w", err)
+			return 0, fmt.Errorf("StartReplication: %w", err)
 		}
 	}
 
+	connectedAt = time.Now()
 	c.setConnected(true)
 	c.logger.Info("logical replication started",
 		"slot", c.cfg.SlotName,
@@ -193,11 +213,12 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 		"start_lsn", startLSN.String(),
 	)
 
-	flushedLSN := pglogrepl.LSN(c.flushedLSNVal.Load())
-	if flushedLSN == 0 {
-		flushedLSN = startLSN
+	flushedLSN := startLSN
+	if prev := pglogrepl.LSN(c.flushedLSNVal.Load()); prev > flushedLSN {
+		flushedLSN = prev
 	}
 	serverWALEnd := sysIdent.XLogPos
+	c.recordLSN(flushedLSN, serverWALEnd)
 
 	relations := make(map[uint32]*pglogrepl.RelationMessage)
 	var currentTx *Transaction
@@ -210,12 +231,12 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 
 	for {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
 
 		if time.Now().After(nextStatusDeadline) {
 			if err := c.sendStandbyStatus(ctx, conn, flushedLSN); err != nil {
-				return fmt.Errorf("send periodic StandbyStatusUpdate: %w", err)
+				return 0, fmt.Errorf("send periodic StandbyStatusUpdate: %w", err)
 			}
 			nextStatusDeadline = time.Now().Add(statusInterval)
 		}
@@ -228,13 +249,13 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 				continue
 			}
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return 0, ctx.Err()
 			}
-			return fmt.Errorf("ReceiveMessage: %w", err)
+			return 0, fmt.Errorf("ReceiveMessage: %w", err)
 		}
 
 		if errMsg, ok := rawMsg.(*pgproto3.ErrorResponse); ok {
-			return fmt.Errorf("PG error response: %s (%s)", errMsg.Message, errMsg.Code)
+			return 0, fmt.Errorf("PG error response: %s (%s)", errMsg.Message, errMsg.Code)
 		}
 
 		copyData, ok := rawMsg.(*pgproto3.CopyData)
@@ -246,7 +267,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 		case pglogrepl.PrimaryKeepaliveMessageByteID:
 			pkm, err := pglogrepl.ParsePrimaryKeepaliveMessage(copyData.Data[1:])
 			if err != nil {
-				return fmt.Errorf("parse PrimaryKeepaliveMessage: %w", err)
+				return 0, fmt.Errorf("parse PrimaryKeepaliveMessage: %w", err)
 			}
 			if pkm.ServerWALEnd > serverWALEnd {
 				serverWALEnd = pkm.ServerWALEnd
@@ -261,7 +282,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 			}
 			if pkm.ReplyRequested {
 				if err := c.sendStandbyStatus(ctx, conn, flushedLSN); err != nil {
-					return fmt.Errorf("send reply StandbyStatusUpdate: %w", err)
+					return 0, fmt.Errorf("send reply StandbyStatusUpdate: %w", err)
 				}
 				nextStatusDeadline = time.Now().Add(statusInterval)
 			}
@@ -269,7 +290,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 		case pglogrepl.XLogDataByteID:
 			xld, err := pglogrepl.ParseXLogData(copyData.Data[1:])
 			if err != nil {
-				return fmt.Errorf("parse XLogData: %w", err)
+				return 0, fmt.Errorf("parse XLogData: %w", err)
 			}
 			if xld.ServerWALEnd > serverWALEnd {
 				serverWALEnd = xld.ServerWALEnd
@@ -277,7 +298,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 
 			logicalMsg, err := pglogrepl.Parse(xld.WALData)
 			if err != nil {
-				return fmt.Errorf("parse pgoutput message: %w", err)
+				return 0, fmt.Errorf("parse pgoutput message: %w", err)
 			}
 
 			switch msg := logicalMsg.(type) {
@@ -296,7 +317,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 					continue
 				}
 				if err := c.appendTuple(currentTx, relations, msg.RelationID, OpInsert, msg.Tuple); err != nil {
-					return err
+					return 0, err
 				}
 
 			case *pglogrepl.UpdateMessage:
@@ -304,7 +325,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 					continue
 				}
 				if err := c.appendTuple(currentTx, relations, msg.RelationID, OpUpdate, msg.NewTuple); err != nil {
-					return err
+					return 0, err
 				}
 
 			case *pglogrepl.DeleteMessage:
@@ -312,7 +333,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 					continue
 				}
 				if err := c.appendTuple(currentTx, relations, msg.RelationID, OpDelete, msg.OldTuple); err != nil {
-					return err
+					return 0, err
 				}
 
 			case *pglogrepl.CommitMessage:
@@ -329,7 +350,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 					for _, ev := range events {
 						if err := c.sink.Publish(ctx, ev); err != nil {
 							// Do NOT advance flushedLSN; return error so PG replays the transaction on reconnect.
-							return fmt.Errorf("publish tx %d event %s: %w", currentTx.Xid, ev.ID, err)
+							return 0, fmt.Errorf("publish tx %d event %s: %w", currentTx.Xid, ev.ID, err)
 						}
 					}
 					currentTx = nil
@@ -340,7 +361,7 @@ func (c *Consumer) runOnce(ctx context.Context) error {
 				}
 				c.recordLSN(flushedLSN, serverWALEnd)
 				if err := c.sendStandbyStatus(ctx, conn, flushedLSN); err != nil {
-					return fmt.Errorf("send commit StandbyStatusUpdate: %w", err)
+					return 0, fmt.Errorf("send commit StandbyStatusUpdate: %w", err)
 				}
 				nextStatusDeadline = time.Now().Add(statusInterval)
 
@@ -406,10 +427,7 @@ func (c *Consumer) ensureSlot(ctx context.Context, conn *pgconn.PgConn, currentW
 		).Scan(&confirmedFlush, &walStatus)
 		if err == nil {
 			if strings.EqualFold(walStatus, "lost") {
-				if err := c.handleSlotReset(ctx, conn, "wal_status=lost"); err != nil {
-					return 0, err
-				}
-				return 0, nil
+				return c.handleSlotReset(ctx, conn, "wal_status=lost")
 			}
 			if confirmedFlush != "" {
 				if parsed, parseErr := pglogrepl.ParseLSN(confirmedFlush); parseErr == nil {
@@ -440,7 +458,7 @@ func (c *Consumer) ensureSlot(ctx context.Context, conn *pgconn.PgConn, currentW
 	return currentWAL, nil
 }
 
-func (c *Consumer) handleSlotReset(ctx context.Context, conn *pgconn.PgConn, reason string) error {
+func (c *Consumer) handleSlotReset(ctx context.Context, conn *pgconn.PgConn, reason string) (pglogrepl.LSN, error) {
 	c.logger.Warn("PostgreSQL replication slot invalidated; recreating slot and refreshing cache",
 		"slot", c.cfg.SlotName,
 		"reason", reason,
@@ -448,14 +466,25 @@ func (c *Consumer) handleSlotReset(ctx context.Context, conn *pgconn.PgConn, rea
 
 	if err := pglogrepl.DropReplicationSlot(ctx, conn, c.cfg.SlotName, pglogrepl.DropReplicationSlotOptions{Wait: true}); err != nil {
 		if !strings.Contains(err.Error(), "does not exist") {
-			return fmt.Errorf("drop invalidated slot %q: %w", c.cfg.SlotName, err)
+			return 0, fmt.Errorf("drop invalidated slot %q: %w", c.cfg.SlotName, err)
 		}
 	}
 
-	if _, err := pglogrepl.CreateReplicationSlot(ctx, conn, c.cfg.SlotName, "pgoutput", pglogrepl.CreateReplicationSlotOptions{
+	res, err := pglogrepl.CreateReplicationSlot(ctx, conn, c.cfg.SlotName, "pgoutput", pglogrepl.CreateReplicationSlotOptions{
 		Temporary: false,
-	}); err != nil {
-		return fmt.Errorf("recreate slot %q: %w", c.cfg.SlotName, err)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("recreate slot %q: %w", c.cfg.SlotName, err)
+	}
+
+	var newLSN pglogrepl.LSN
+	if parsed, parseErr := pglogrepl.ParseLSN(res.ConsistentPoint); parseErr == nil {
+		newLSN = parsed
+	}
+	// Reset cached flushedLSN immediately so no stale pre-reset LSN survives into the new slot session.
+	c.flushedLSNVal.Store(uint64(newLSN))
+	if c.metrics != nil {
+		c.metrics.PGFlushedLSN.Set(float64(newLSN))
 	}
 
 	if c.cacheRefresh != nil {
@@ -473,7 +502,7 @@ func (c *Consumer) handleSlotReset(ctx context.Context, conn *pgconn.PgConn, rea
 			c.logger.Warn("failed to publish slot_reset event", "err", err)
 		}
 	}
-	return nil
+	return newLSN, nil
 }
 
 func (c *Consumer) checkSchemaOnConnect(ctx context.Context) error {
