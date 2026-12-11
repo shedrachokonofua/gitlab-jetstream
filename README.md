@@ -8,7 +8,7 @@
 [![NATS JetStream](https://img.shields.io/badge/NATS-JetStream-27AAE1?logo=nats.io&logoColor=white)](#cloudevents-10-envelope--subject-hierarchy)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-`gitlab-stream` turns self-hosted GitLab CE/EE (`17.x`–`19.x`) into a durable, secret-free, **GitHub-App-grade + Enterprise-Audit-grade** semantic domain event bus — without touching GitLab's database schema or managing per-repository webhooks.
+`gitlab-stream` turns self-hosted GitLab CE/EE (`17.x`–`19.x`) into a durable, secret-free event bus covering developer workflows, CI/CD, Terraform state, container images, and security/admin audit events — without touching GitLab's database schema or managing per-repository webhooks.
 
 ---
 
