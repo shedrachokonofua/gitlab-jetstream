@@ -49,12 +49,13 @@ test:integration:
         | tar -xz -C /usr/local/bin --strip-components=1 "nats-server-v2.11.3-linux-${ARCH}/nats-server"
     - export PATH="/usr/lib/postgresql/17/bin:$PATH"
   script:
-    - mkdir -p /tmp/pg-home /tmp/gocache /tmp/gopath
-    - chown -R postgres:postgres /tmp/pg-home /tmp/gocache /tmp/gopath
+    - mkdir -p /tmp/pg-home /tmp/pg-tmp /tmp/gocache /tmp/gopath
+    - chown -R postgres:postgres /tmp/pg-home /tmp/pg-tmp /tmp/gocache /tmp/gopath
     - chmod -R a+rX "$CI_PROJECT_DIR"
     - |
       su -s /bin/bash postgres -c "
         export HOME=/tmp/pg-home
+        export TMPDIR=/tmp/pg-tmp
         export GOCACHE=/tmp/gocache
         export GOPATH=/tmp/gopath
         export GOTOOLCHAIN=local
