@@ -1,0 +1,38 @@
+version: '3'
+
+tasks:
+  build:
+    desc: Build the gitlab-stream binary
+    vars:
+      VERSION: '{{.VERSION | default "dev"}}'
+    cmds:
+      - CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o bin/gitlab-stream ./cmd/gitlab-stream
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: Run golangci-lint
+    cmds:
+      - golangci-lint run ./...
+
+  test:
+    desc: Run offline unit tests with race detector
+    cmds:
+      - go test -race -count=1 ./cmd/... ./internal/...
+
+  test:integration:
+    desc: Run real PostgreSQL 17 + NATS JetStream integration tests
+    cmds:
+      - go test -race -count=1 -v -tags=integration ./test/integration/...
+
+  test:all:
+    desc: Run unit and integration tests
+    deps: [test, test:integration]
+
+  bootstrap-sql:
+    desc: Print idempotent PostgreSQL 15+ bootstrap SQL
+    cmds:
+      - go run ./cmd/gitlab-stream bootstrap-sql {{.CLI_ARGS}}

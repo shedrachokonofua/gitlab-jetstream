@@ -1,0 +1,74 @@
+# Example configuration for gitlab-stream
+# All fields may also be overridden via GITLAB_STREAM_* environment variables.
+
+gitlab:
+  # Public external URL used for CloudEvents `source` and entity `url` fields.
+  external_url: "https://gitlab.example.com"
+
+postgres:
+  # Standard PostgreSQL DSN for bootstrap metadata queries and logical replication.
+  # Must connect with a role holding LOGIN, REPLICATION, and explicit column SELECT grants.
+  dsn: "postgres://gitlab_stream:CHANGE_ME@127.0.0.1:5432/gitlabhq_production?sslmode=disable"
+  publication: "gitlab_stream_events"
+  slot_name: "gitlab_stream"
+  # Standby status heartbeat interval (default: 10s).
+  status_interval: "10s"
+  # Reconnect backoff bounds on PG disconnect.
+  reconnect_min_backoff: "1s"
+  reconnect_max_backoff: "30s"
+  # Maximum buffered mutations per transaction before failing safely.
+  max_tx_events: 50000
+
+nats:
+  # Sink mode: "nats" (default) or "stdout" (JSONL for local debugging).
+  mode: "nats"
+  url: "tls://nats.example.com:4222"
+  stream_name: "GITLAB"
+  subject_prefix: "gitlab"
+  # JetStream stream retention defaults (created/verified automatically when manage_stream=true).
+  manage_stream: true
+  replicas: 1
+  max_age: "720h"           # 30 days
+  max_bytes: 4294967296     # 4 GiB
+  duplicate_window: "5m"
+  publish_timeout: "10s"
+  # Authentication (choose one: creds_file, token, user+password, or none)
+  # creds_file: "/etc/gitlab-stream/nats.creds"
+  # token: ""
+  # username: ""
+  # password: ""
+  tls:
+    enabled: false
+    # ca_file: "/etc/gitlab-stream/ca.crt"
+    # cert_file: "/etc/gitlab-stream/client.crt"
+    # key_file: "/etc/gitlab-stream/client.key"
+    insecure_skip_verify: false
+
+http:
+  listen_addr: "127.0.0.1:9095"
+  # Shared Bearer token configured in gitlab.rb registry['notifications'] headers.
+  # Leave empty ONLY when registry notifications are disabled.
+  registry_bearer_token: ""
+  registry_enabled: true
+  read_timeout: "10s"
+  write_timeout: "15s"
+
+emit:
+  # Emit terminal CI job events (.job.failed / .job.succeeded / .job.canceled) from p_ci_builds.
+  include_jobs: true
+  # Emit non-terminal pipeline states (created/pending/running). Default false drops noise.
+  include_non_terminal_pipelines: false
+  # Maximum UTF-8 byte length for note body_preview fields.
+  max_note_body_bytes: 512
+  # Maximum UTF-8 byte length for pipeline yaml_errors fields.
+  max_yaml_errors_bytes: 512
+  # Maximum changed_paths entries attached to MR events.
+  max_changed_paths: 200
+
+cache:
+  # Maximum entries per bounded LRU/transition cache map.
+  max_entries_per_kind: 100000
+
+log:
+  level: "info"   # debug, info, warn, error
+  format: "json"  # json, text

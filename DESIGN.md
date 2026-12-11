@@ -193,7 +193,7 @@ Wildcard subscription examples:
 | --- | --- | --- | --- |
 | `.pipeline.<success\|failed\|canceled\|manual>` | `p_ci_pipelines` (`publish_via_partition_root=true`) | `UPDATE`/`INSERT` on terminal status transition (drops `created`/`pending`/`running` noise by default) | `ref`, `sha`, `before_sha`, `tag`, `source`, `duration`, `protected`, `failure_reason`, `merge_request_id`, `yaml_errors` (capped 512B) |
 | `.ref.broken` / `.ref.recovered` | `ci_refs` | `UPDATE` where `status` flips between failing and passing | `ref_path` (e.g. `refs/heads/main`), `transition` |
-| `.job.failed` / `.job.succeeded` / `.job.canceled` | `p_ci_builds` (PG 15+ **row filter** `WHERE status IN ('failed','success','canceled')`, togglable via `emit.include_jobs`) | Terminal job state | `name`, `stage_idx`, `ref`, `pipeline_id`, `exit_code`, `failure_reason`, `allow_failure`, `retried`, `runner_id`, `queue_wait_sec`, `duration_sec` |
+| `.job.failed` / `.job.succeeded` / `.job.canceled` | `p_ci_builds` (column-filtered to strip `token_encrypted`, terminal status filtered in Go to preserve `REPLICA IDENTITY DEFAULT`, togglable via `emit.include_jobs`) | Terminal job state | `name`, `stage_idx`, `ref`, `pipeline_id`, `exit_code`, `failure_reason`, `allow_failure`, `retried`, `runner_id`, `queue_wait_sec`, `duration_sec` |
 | `.test.failed` | `ci_unit_test_failures` + `ci_unit_tests` | `INSERT` | `suite_name`, `test_name`, `key_hash`, `build_id`, `failed_at` |
 | `.deployment.<success\|failed\|canceled>` | `deployments` + `environments` | `UPDATE` on terminal status transition | `environment`, `tier`, `ref`, `sha`, `tag`, `external_url` |
 
@@ -253,7 +253,7 @@ Every table with sensitive or large columns uses an **explicit PG 15+ column all
 | `ci_variables`, `ci_group_variables` | `encrypted_value`, `encrypted_value_salt`, `encrypted_value_iv` |
 | `web_hooks` | `encrypted_token*`, `encrypted_url*`, `encrypted_custom_headers*`, `signing_token` |
 | `remote_mirrors` | `encrypted_credentials*`, `url` (may contain embedded credentials) |
-| `p_ci_builds` | `token_encrypted` (+ row filter `WHERE (status IN ('failed', 'success', 'canceled'))`) |
+| `p_ci_builds` | `token_encrypted` (terminal `status` filtered in Go so `REPLICA IDENTITY DEFAULT` stays untouched) |
 | `cluster_agent_tokens` | `token_encrypted` |
 | `instance_type_ci_runners` | `token_encrypted` |
 | `projects`, `namespaces` | `runners_token`, `runners_token_encrypted`, `saml_discovery_token`, `external_webhook_token`, `import_url` |

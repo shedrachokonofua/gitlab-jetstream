@@ -1,0 +1,13 @@
+.git
+.gitignore
+.gitlab-ci.yml
+.direnv
+bin/
+dist/
+coverage.out
+config.yaml
+config.local.yaml
+*.md
+flake.nix
+flake.lock
+Taskfile.yml

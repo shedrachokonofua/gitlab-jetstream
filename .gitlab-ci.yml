@@ -1,0 +1,74 @@
+stages:
+  - validate
+  - test
+  - build
+
+variables:
+  STORAGE_DRIVER: vfs
+  BUILDAH_FORMAT: docker
+  GOTOOLCHAIN: local
+  IMAGE: $CI_REGISTRY_IMAGE
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+validate:
+  stage: validate
+  image: golang:1.26
+  script:
+    - go vet ./...
+    - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.1.6 || true
+    - |
+      if command -v golangci-lint >/dev/null 2>&1; then
+        golangci-lint run ./...
+      fi
+
+test:unit:
+  stage: test
+  image: golang:1.26
+  script:
+    - go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./cmd/... ./internal/...
+    - go tool cover -func=coverage.out | tail -1
+  artifacts:
+    when: always
+    paths:
+      - coverage.out
+    expire_in: 1 week
+
+test:integration:
+  stage: test
+  image: golang:1.26
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17 curl ca-certificates
+    - |
+      ARCH=$(dpkg --print-architecture)
+      curl -fsSL "https://github.com/nats-io/nats-server/releases/download/v2.11.3/nats-server-v2.11.3-linux-${ARCH}.tar.gz" \
+        | tar -xz -C /usr/local/bin --strip-components=1 "nats-server-v2.11.3-linux-${ARCH}/nats-server"
+    - export PATH="/usr/lib/postgresql/17/bin:$PATH"
+  script:
+    - export PATH="/usr/lib/postgresql/17/bin:$PATH"
+    - go test -race -count=1 -v -tags=integration ./test/integration/...
+
+build:image:
+  stage: build
+  image: quay.io/buildah/stable:latest
+  tags:
+    - buildah
+  before_script:
+    - buildah --version
+    - echo "$CI_REGISTRY_PASSWORD" | buildah login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - TAG="${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}"
+    - buildah bud --build-arg "VERSION=${TAG}" -t "$IMAGE:$TAG" -f Dockerfile .
+    - buildah push "$IMAGE:$TAG"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        buildah push "$IMAGE:$TAG" "docker://$IMAGE:latest"
+      fi
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        buildah push "$IMAGE:$TAG" "docker://$IMAGE:stable"
+      fi
