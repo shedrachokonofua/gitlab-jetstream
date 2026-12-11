@@ -49,8 +49,19 @@ test:integration:
         | tar -xz -C /usr/local/bin --strip-components=1 "nats-server-v2.11.3-linux-${ARCH}/nats-server"
     - export PATH="/usr/lib/postgresql/17/bin:$PATH"
   script:
-    - export PATH="/usr/lib/postgresql/17/bin:$PATH"
-    - go test -race -count=1 -v -tags=integration ./test/integration/...
+    - mkdir -p /tmp/pg-home /tmp/gocache /tmp/gopath
+    - chown -R postgres:postgres /tmp/pg-home /tmp/gocache /tmp/gopath
+    - chmod -R a+rX "$CI_PROJECT_DIR"
+    - |
+      su -s /bin/bash postgres -c "
+        export HOME=/tmp/pg-home
+        export GOCACHE=/tmp/gocache
+        export GOPATH=/tmp/gopath
+        export GOTOOLCHAIN=local
+        export PATH=\"/usr/lib/postgresql/17/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin\"
+        cd \"$CI_PROJECT_DIR\"
+        go test -race -count=1 -v -tags=integration ./test/integration/...
+      "
 
 build:image:
   stage: build
