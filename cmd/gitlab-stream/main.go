@@ -152,8 +152,11 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		maxPerKind: cfg.Cache.MaxEntriesPerKind,
 		logger:     logger,
 	}
+	bootstrapped := false
 	if err := refresher.Refresh(ctx); err != nil {
-		logger.Warn("initial cache bootstrap failed; continuing with cold cache", "err", err)
+		logger.Warn("initial cache bootstrap deferred until PostgreSQL is reachable", "err", err)
+	} else {
+		bootstrapped = true
 	}
 
 	// 3. Initialize normalizer and PG CDC consumer.
@@ -168,6 +171,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		m,
 		logger,
 	)
+	if bootstrapped {
+		consumer.MarkBootstrapped()
+	}
 
 	// 4. Initialize HTTP server (/registry, /healthz, /readyz, /metrics).
 	var regHandler http.Handler

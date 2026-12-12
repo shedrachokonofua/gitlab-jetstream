@@ -1,9 +1,51 @@
 package pgcdc
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
+
+type stubRefresher struct {
+	calls int
+	err   error
+}
+
+func (s *stubRefresher) Refresh(_ context.Context) error {
+	s.calls++
+	return s.err
+}
+
+func TestEnsureCacheBootstrappedRetriesUntilSuccess(t *testing.T) {
+	ref := &stubRefresher{err: errors.New("connection refused")}
+	c := &Consumer{cacheRefresh: ref}
+
+	// First attempt fails (PG still booting) -> stays unbootstrapped.
+	if err := c.ensureCacheBootstrapped(context.Background()); err == nil {
+		t.Fatal("expected error when PG is unreachable")
+	}
+	if c.CacheBootstrapped() {
+		t.Fatal("expected CacheBootstrapped=false after failed refresh")
+	}
+
+	// PG comes up -> retry succeeds and marks bootstrapped.
+	ref.err = nil
+	if err := c.ensureCacheBootstrapped(context.Background()); err != nil {
+		t.Fatalf("unexpected error on retry: %v", err)
+	}
+	if !c.CacheBootstrapped() {
+		t.Fatal("expected CacheBootstrapped=true after successful refresh")
+	}
+
+	// Subsequent calls are no-ops once bootstrapped.
+	if err := c.ensureCacheBootstrapped(context.Background()); err != nil {
+		t.Fatalf("unexpected error on no-op call: %v", err)
+	}
+	if ref.calls != 2 {
+		t.Fatalf("expected exactly 2 refresh calls, got %d", ref.calls)
+	}
+}
 
 func TestNextReconnectBackoff(t *testing.T) {
 	maxB := 30 * time.Second

@@ -29,10 +29,11 @@ type Consumer struct {
 	slotResetter  SlotResetEventBuilder
 	cacheRefresh  CacheRefresher
 	sink          sink.Sink
-	metrics       *metrics.Metrics
-	logger        *slog.Logger
-	connected     atomic.Bool
-	flushedLSNVal atomic.Uint64
+	metrics           *metrics.Metrics
+	logger            *slog.Logger
+	connected         atomic.Bool
+	cacheBootstrapped atomic.Bool
+	flushedLSNVal     atomic.Uint64
 }
 
 // NewConsumer constructs a PostgreSQL CDC Consumer.
@@ -61,6 +62,17 @@ func NewConsumer(
 // Ready reports whether the PG replication stream is currently connected.
 func (c *Consumer) Ready() bool {
 	return c.connected.Load()
+}
+
+// MarkBootstrapped marks the initial cache bootstrap as already completed by the caller,
+// so Consumer will skip an extra Refresh on initial connect.
+func (c *Consumer) MarkBootstrapped() {
+	c.cacheBootstrapped.Store(true)
+}
+
+// CacheBootstrapped reports whether initial cache bootstrap has completed.
+func (c *Consumer) CacheBootstrapped() bool {
+	return c.cacheBootstrapped.Load()
 }
 
 // FlushedLSN returns the last LSN confirmed flushed after PubAck.
@@ -142,12 +154,7 @@ func (c *Consumer) runOnce(ctx context.Context) (connectedFor time.Duration, err
 		}
 	}()
 
-	// 1. Run startup schema verification using a standard SQL connection.
-	if err := c.checkSchemaOnConnect(ctx); err != nil {
-		c.logger.Warn("startup schema check returned error", "err", err)
-	}
-
-	// 2. Dial replication connection (`replication=database`).
+	// 1. Dial replication connection (`replication=database`).
 	replDSN, err := withReplicationParam(c.cfg.DSN)
 	if err != nil {
 		return 0, fmt.Errorf("build replication DSN: %w", err)
@@ -173,13 +180,25 @@ func (c *Consumer) runOnce(ctx context.Context) (connectedFor time.Duration, err
 		"dbname", sysIdent.DBName,
 	)
 
+	// 2. Run startup schema verification now that PostgreSQL is reachable.
+	if err := c.checkSchemaOnConnect(ctx); err != nil {
+		c.logger.Warn("startup schema check returned error", "err", err)
+	}
+
 	// 3. Ensure slot exists or recover from slot invalidation.
 	startLSN, err := c.ensureSlot(ctx, conn, sysIdent.XLogPos)
 	if err != nil {
 		return 0, err
 	}
 
-	// 4. Start logical replication via pgoutput.
+	// 4. Ensure initial metadata/transition cache bootstrap succeeded before streaming WAL.
+	// If startup bootstrap failed because PostgreSQL was still coming up (e.g. VM/pod boot race),
+	// retry here now that PG is reachable instead of streaming with an empty cold cache.
+	if err := c.ensureCacheBootstrapped(ctx); err != nil {
+		return 0, fmt.Errorf("deferred cache bootstrap: %w", err)
+	}
+
+	// 5. Start logical replication via pgoutput.
 	pluginArgs := []string{
 		"proto_version '1'",
 		fmt.Sprintf("publication_names '%s'", c.cfg.Publication),
@@ -489,7 +508,10 @@ func (c *Consumer) handleSlotReset(ctx context.Context, conn *pgconn.PgConn, rea
 
 	if c.cacheRefresh != nil {
 		if err := c.cacheRefresh.Refresh(ctx); err != nil {
+			c.cacheBootstrapped.Store(false)
 			c.logger.Warn("cache refresh after slot reset failed", "err", err)
+		} else {
+			c.cacheBootstrapped.Store(true)
 		}
 	}
 
@@ -503,6 +525,17 @@ func (c *Consumer) handleSlotReset(ctx context.Context, conn *pgconn.PgConn, rea
 		}
 	}
 	return newLSN, nil
+}
+
+func (c *Consumer) ensureCacheBootstrapped(ctx context.Context) error {
+	if c.cacheRefresh == nil || c.cacheBootstrapped.Load() {
+		return nil
+	}
+	if err := c.cacheRefresh.Refresh(ctx); err != nil {
+		return err
+	}
+	c.cacheBootstrapped.Store(true)
+	return nil
 }
 
 func (c *Consumer) checkSchemaOnConnect(ctx context.Context) error {

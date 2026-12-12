@@ -966,3 +966,199 @@ INSERT INTO public.deployments (id, iid, project_id, environment_id, user_id, re
 		t.Errorf("unexpected consumer2 shutdown error: %v", err)
 	}
 }
+
+type testRefresher struct {
+	dsn    string
+	store  *cache.Store
+	logger *slog.Logger
+}
+
+func (r testRefresher) Refresh(ctx context.Context) error {
+	conn, err := pgx.Connect(ctx, r.dsn)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return pgcdc.BootstrapCache(ctx, conn, r.store, 1000, r.logger)
+}
+
+// TestDeferredBootstrapOnLatePGConnect verifies that if gitlab-stream starts before PostgreSQL
+// is ready (cold cache at startup), Consumer automatically runs BootstrapCache once PG connects
+// before streaming WAL — so events resolve full project paths and actor usernames instead of
+// falling back to "project-<id>" with a cold cache.
+func TestDeferredBootstrapOnLatePGConnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	natsURL := startNATS(t)
+	adminDSN, pgPort := startPostgres17(t)
+
+	adminConn, err := pgx.Connect(ctx, adminDSN)
+	if err != nil {
+		t.Fatalf("connect PG admin: %v", err)
+	}
+	defer func() { _ = adminConn.Close(ctx) }()
+
+	schemaSQL := `
+CREATE TABLE public.users (
+	id bigint PRIMARY KEY, username varchar, name varchar, user_type smallint DEFAULT 0,
+	state varchar DEFAULT 'active', admin boolean DEFAULT false, external boolean DEFAULT false,
+	updated_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.namespaces (
+	id bigint PRIMARY KEY, name varchar, path varchar, type varchar, parent_id bigint,
+	visibility_level integer DEFAULT 0, owner_id bigint, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.projects (
+	id bigint PRIMARY KEY, name varchar, path varchar, namespace_id bigint, creator_id bigint,
+	visibility_level integer DEFAULT 0, archived boolean DEFAULT false, pending_delete boolean DEFAULT false,
+	created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.routes (
+	id bigint PRIMARY KEY, source_id bigint, source_type varchar, path varchar, name varchar
+);
+CREATE TABLE public.events (
+	id bigint PRIMARY KEY, project_id bigint, author_id bigint, action smallint,
+	target_type varchar, target_id bigint, group_id bigint, created_at timestamptz DEFAULT now()
+);
+CREATE TABLE public.push_event_payloads (
+	event_id bigint PRIMARY KEY, commit_count bigint, action smallint, ref_type smallint,
+	commit_from bytea, commit_to bytea, ref text, commit_title varchar
+);
+`
+	if _, err := adminConn.Exec(ctx, schemaSQL); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	tables := map[string]bool{
+		"users": true, "namespaces": true, "projects": true, "routes": true,
+		"events": true, "push_event_payloads": true,
+	}
+	var specs []pgcdc.TableSpec
+	for _, s := range pgcdc.TableSpecs() {
+		if tables[s.Name] {
+			specs = append(specs, s)
+		}
+	}
+	if _, err := adminConn.Exec(ctx, pgcdc.RenderBootstrapSQLForSpecs("gitlab_stream", "gitlab_stream_events", specs)); err != nil {
+		t.Fatalf("bootstrap SQL: %v", err)
+	}
+	if _, err := adminConn.Exec(ctx, `
+		INSERT INTO public.users (id, username, name, user_type) VALUES (2, 'alice', 'Alice', 0);
+		INSERT INTO public.namespaces (id, name, path, type) VALUES (10, 'Acme', 'acme', 'Group');
+		INSERT INTO public.projects (id, name, path, namespace_id) VALUES (14, 'API', 'api', 10);
+		INSERT INTO public.routes (id, source_id, source_type, path, name) VALUES (1, 14, 'Project', 'acme/api', 'Acme / API');
+	`); err != nil {
+		t.Fatalf("seed rows: %v", err)
+	}
+
+	roleDSN := fmt.Sprintf("postgres://gitlab_stream@127.0.0.1:%d/postgres?sslmode=disable", pgPort)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := metrics.New()
+
+	natsCfg := config.Defaults().NATS
+	natsCfg.URL = natsURL
+	natsCfg.StreamName = "GITLAB"
+	natsCfg.SubjectPrefix = "gitlab"
+	natsCfg.Replicas = 1
+	natsSink, err := sink.NewNATSSink(ctx, natsCfg, m, logger)
+	if err != nil {
+		t.Fatalf("NewNATSSink: %v", err)
+	}
+	defer func() { _ = natsSink.Close() }()
+
+	// Intentionally start with a completely empty cold cache (do NOT call BootstrapCache beforehand).
+	store := cache.NewStore(1000, m)
+	pgCfg := config.Defaults().Postgres
+	pgCfg.DSN = roleDSN
+	pgCfg.Publication = "gitlab_stream_events"
+	pgCfg.SlotName = "gitlab_stream"
+	pgCfg.StatusInterval = config.Duration{Duration: 250 * time.Millisecond}
+
+	emitCfg := config.Defaults().Emit
+	norm := normalize.New("https://gitlab.example.com", "gitlab", emitCfg, store, m)
+	cons := pgcdc.NewConsumer(
+		pgCfg,
+		emitCfg,
+		norm,
+		norm,
+		testRefresher{dsn: roleDSN, store: store, logger: logger},
+		natsSink,
+		m,
+		logger,
+	)
+
+	cCtx, cCancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- cons.Run(cCtx) }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for !cons.Ready() && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !cons.Ready() {
+		t.Fatal("consumer did not become ready")
+	}
+	if !cons.CacheBootstrapped() {
+		t.Fatal("expected Consumer to complete deferred cache bootstrap before Ready")
+	}
+
+	if _, err := adminConn.Exec(ctx, `
+		BEGIN;
+		INSERT INTO public.events (id, project_id, author_id, action) VALUES (99, 14, 2, 5);
+		INSERT INTO public.push_event_payloads (event_id, commit_count, action, ref_type, commit_to, ref, commit_title)
+		VALUES (99, 1, 2, 0, E'\\xdeadbeef', 'main', 'warm cache verified');
+		COMMIT;
+	`); err != nil {
+		t.Fatalf("insert push: %v", err)
+	}
+
+	nc, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect NATS verifier: %v", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream verifier: %v", err)
+	}
+	stream, err := js.Stream(ctx, "GITLAB")
+	if err != nil {
+		t.Fatalf("get GITLAB stream: %v", err)
+	}
+	vCons, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		DeliverPolicy: jetstream.DeliverAllPolicy,
+	})
+	if err != nil {
+		t.Fatalf("create verifier consumer: %v", err)
+	}
+
+	var gotEvent event.Envelope
+	var gotSubj string
+	waitEnd := time.Now().Add(10 * time.Second)
+	for gotSubj == "" && time.Now().Before(waitEnd) {
+		batch, err := vCons.Fetch(8, jetstream.FetchMaxWait(500*time.Millisecond))
+		if err != nil {
+			continue
+		}
+		for msg := range batch.Messages() {
+			_ = msg.Ack()
+			gotSubj = msg.Subject()
+			if err := json.Unmarshal(msg.Data(), &gotEvent); err != nil {
+				t.Fatalf("unmarshal event: %v", err)
+			}
+		}
+	}
+	if gotSubj != "gitlab.acme.api.git.push" {
+		t.Fatalf("got subject %q, want gitlab.acme.api.git.push (cold cache would have emitted project-14)", gotSubj)
+	}
+	actorMap, _ := gotEvent.Data["actor"].(map[string]any)
+	if actorMap == nil || actorMap["username"] != "alice" {
+		t.Fatalf("expected resolved actor username 'alice' from deferred bootstrap, got %+v", gotEvent.Data["actor"])
+	}
+
+	cCancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("unexpected consumer shutdown error: %v", err)
+	}
+}
