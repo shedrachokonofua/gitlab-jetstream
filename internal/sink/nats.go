@@ -13,16 +13,24 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/shdrch/gitlab-stream/internal/config"
 	"github.com/shdrch/gitlab-stream/internal/event"
 	"github.com/shdrch/gitlab-stream/internal/metrics"
+	"github.com/shdrch/gitlab-stream/internal/telemetry"
 )
+
+type jetStreamPublisher interface {
+	PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error)
+}
 
 // NATSSink publishes CloudEvents to NATS JetStream with PubAck gating and Nats-Msg-Id dedup.
 type NATSSink struct {
 	nc      *nats.Conn
-	js      jetstream.JetStream
+	js      jetStreamPublisher
 	cfg     config.NATSConfig
 	metrics *metrics.Metrics
 	logger  *slog.Logger
@@ -206,10 +214,33 @@ func EnsureStream(ctx context.Context, js jetstream.JetStream, cfg config.NATSCo
 	return nil
 }
 
-// Publish serializes the CloudEvent and awaits a JetStream PubAck with Nats-Msg-Id dedup.
+// Publish serializes the CloudEvent, emits a PRODUCER span with W3C headers injected
+// into the NATS message, and awaits a JetStream PubAck with Nats-Msg-Id dedup.
 func (s *NATSSink) Publish(ctx context.Context, ev event.Envelope) error {
+	spanName := "nats.publish"
+	if ev.Domain != "" && ev.Verb != "" {
+		spanName = fmt.Sprintf("publish %s.%s", ev.Domain, ev.Verb)
+	}
+	spanCtx, span := telemetry.Tracer("gitlab-stream.nats").Start(
+		ctx,
+		spanName,
+		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "nats"),
+			attribute.String("messaging.operation.name", "publish"),
+			attribute.String("messaging.destination.name", ev.NATSSubject),
+			attribute.String("messaging.message.id", ev.ID),
+			attribute.String("gitlab.source_kind", ev.SourceKind),
+			attribute.String("gitlab.domain", ev.Domain),
+			attribute.String("gitlab.verb", ev.Verb),
+		),
+	)
+	defer span.End()
+
 	payload, err := ev.MarshalJSONBytes()
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return fmt.Errorf("marshal CloudEvent %s: %w", ev.ID, err)
 	}
 
@@ -218,17 +249,27 @@ func (s *NATSSink) Publish(ctx context.Context, ev event.Envelope) error {
 	for k, v := range ev.Headers() {
 		msg.Header.Set(k, v)
 	}
+	telemetry.InjectNATSHeaders(spanCtx, msg.Header)
 
-	pubCtx := ctx
+	pubCtx := spanCtx
 	var cancel context.CancelFunc
 	if s.cfg.PublishTimeout.Duration > 0 {
-		pubCtx, cancel = context.WithTimeout(ctx, s.cfg.PublishTimeout.Duration)
+		pubCtx, cancel = context.WithTimeout(spanCtx, s.cfg.PublishTimeout.Duration)
 		defer cancel()
 	}
 
 	if _, err := s.js.PublishMsg(pubCtx, msg, jetstream.WithMsgID(ev.ID)); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		if s.metrics != nil {
 			s.metrics.PublishErrorsTotal.WithLabelValues(ev.SourceKind).Inc()
+		}
+		if s.logger != nil {
+			s.logger.ErrorContext(spanCtx, "jetstream publish failed",
+				"subject", ev.NATSSubject,
+				"event_id", ev.ID,
+				"err", err,
+			)
 		}
 		return fmt.Errorf("jetstream publish %s (%s): %w", ev.NATSSubject, ev.ID, err)
 	}

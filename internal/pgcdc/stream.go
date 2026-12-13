@@ -14,10 +14,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/shdrch/gitlab-stream/internal/config"
 	"github.com/shdrch/gitlab-stream/internal/metrics"
 	"github.com/shdrch/gitlab-stream/internal/sink"
+	"github.com/shdrch/gitlab-stream/internal/telemetry"
 )
 
 // Consumer streams PostgreSQL logical replication WAL via pgoutput, buffers transactions,
@@ -366,11 +370,26 @@ func (c *Consumer) runOnce(ctx context.Context) (connectedFor time.Duration, err
 
 					// Normalize and publish all events in this transaction BEFORE advancing flushedLSN.
 					events := c.handler.NormalizeTx(*currentTx)
-					for _, ev := range events {
-						if err := c.sink.Publish(ctx, ev); err != nil {
-							// Do NOT advance flushedLSN; return error so PG replays the transaction on reconnect.
-							return 0, fmt.Errorf("publish tx %d event %s: %w", currentTx.Xid, ev.ID, err)
+					if len(events) > 0 {
+						txCtx, txSpan := telemetry.Tracer("gitlab-stream.pgcdc").Start(
+							ctx,
+							"pgcdc.commit",
+							trace.WithSpanKind(trace.SpanKindConsumer),
+							trace.WithAttributes(
+								attribute.Int64("pgcdc.xid", int64(currentTx.Xid)),
+								attribute.Int("pgcdc.event_count", len(events)),
+							),
+						)
+						for _, ev := range events {
+							if err := c.sink.Publish(txCtx, ev); err != nil {
+								txSpan.RecordError(err)
+								txSpan.SetStatus(codes.Error, err.Error())
+								txSpan.End()
+								// Do NOT advance flushedLSN; return error so PG replays the transaction on reconnect.
+								return 0, fmt.Errorf("publish tx %d event %s: %w", currentTx.Xid, ev.ID, err)
+							}
 						}
+						txSpan.End()
 					}
 					currentTx = nil
 				}

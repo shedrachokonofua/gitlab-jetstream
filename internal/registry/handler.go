@@ -126,7 +126,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ce := h.toCloudEvent(ev, action)
 		if err := h.sink.Publish(r.Context(), ce); err != nil {
 			if h.logger != nil {
-				h.logger.Error("failed to publish registry event", "event_id", ev.ID, "err", err)
+				h.logger.ErrorContext(r.Context(), "failed to publish registry event", "event_id", ev.ID, "err", err)
 			}
 			http.Error(w, "event bus unavailable", http.StatusServiceUnavailable)
 			return

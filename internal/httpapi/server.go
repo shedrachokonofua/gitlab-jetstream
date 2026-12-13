@@ -7,6 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/shdrch/gitlab-stream/internal/metrics"
+	"github.com/shdrch/gitlab-stream/internal/telemetry"
 )
 
 // ReadinessCheck reports live readiness for a single subsystem.
@@ -55,7 +56,7 @@ func NewMux(opts Options) *http.ServeMux {
 	}
 
 	if opts.RegistryHandler != nil {
-		mux.Handle("/registry", opts.RegistryHandler)
+		mux.Handle("/registry", telemetry.WrapRegistryHandler(opts.RegistryHandler))
 	}
 
 	return mux

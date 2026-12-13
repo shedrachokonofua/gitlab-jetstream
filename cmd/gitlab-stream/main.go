@@ -27,6 +27,7 @@ import (
 	"github.com/shdrch/gitlab-stream/internal/pgcdc"
 	"github.com/shdrch/gitlab-stream/internal/registry"
 	"github.com/shdrch/gitlab-stream/internal/sink"
+	"github.com/shdrch/gitlab-stream/internal/telemetry"
 )
 
 var version = "dev"
@@ -90,9 +91,9 @@ func newLogger(cfg config.LogConfig, w io.Writer) *slog.Logger {
 	}
 	opts := &slog.HandlerOptions{Level: level}
 	if cfg.Format == "text" {
-		return slog.New(slog.NewTextHandler(w, opts))
+		return slog.New(telemetry.NewTraceHandler(slog.NewTextHandler(w, opts)))
 	}
-	return slog.New(slog.NewJSONHandler(w, opts))
+	return slog.New(telemetry.NewTraceHandler(slog.NewJSONHandler(w, opts)))
 }
 
 type pgCacheRefresher struct {
@@ -130,6 +131,16 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	shutdownTelemetry, err := telemetry.Setup(ctx, telemetry.DefaultServiceName, version)
+	if err != nil {
+		return fmt.Errorf("initialize telemetry: %w", err)
+	}
+	defer func() {
+		if err := shutdownTelemetry(context.Background()); err != nil {
+			logger.Warn("telemetry shutdown error", "err", err)
+		}
+	}()
 
 	// 1. Initialize output sink.
 	var outSink sink.Sink
