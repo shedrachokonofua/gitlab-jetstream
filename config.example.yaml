@@ -1,4 +1,4 @@
-# Example configuration for gitlab-stream
+# Example configuration for gitlab-jetstream
 # All fields may also be overridden via GITLAB_STREAM_* environment variables.
 
 gitlab:
@@ -33,15 +33,15 @@ nats:
   duplicate_window: "5m"
   publish_timeout: "10s"
   # Authentication (choose one: creds_file, token, user+password, or none)
-  # creds_file: "/etc/gitlab-stream/nats.creds"
+  # creds_file: "/etc/gitlab-jetstream/nats.creds"
   # token: ""
   # username: ""
   # password: ""
   tls:
     enabled: false
-    # ca_file: "/etc/gitlab-stream/ca.crt"
-    # cert_file: "/etc/gitlab-stream/client.crt"
-    # key_file: "/etc/gitlab-stream/client.key"
+    # ca_file: "/etc/gitlab-jetstream/ca.crt"
+    # cert_file: "/etc/gitlab-jetstream/client.crt"
+    # key_file: "/etc/gitlab-jetstream/client.key"
     insecure_skip_verify: false
 
 http:

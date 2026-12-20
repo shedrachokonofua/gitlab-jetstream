@@ -22,9 +22,9 @@ import (
 
 const (
 	// DefaultServiceName is used when OTEL_SERVICE_NAME is unset.
-	DefaultServiceName = "gitlab-stream"
+	DefaultServiceName = "gitlab-jetstream"
 	// DefaultServiceNamespace is the logical service.namespace for gitlab-stream.
-	DefaultServiceNamespace = "gitlab-stream"
+	DefaultServiceNamespace = "gitlab-jetstream"
 	// ShutdownTimeout bounds TracerProvider.Shutdown so an unreachable collector never stalls exit.
 	ShutdownTimeout = 5 * time.Second
 )
@@ -35,7 +35,7 @@ func Enabled() bool {
 		strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) != ""
 }
 
-// BuildResource constructs the OTel resource with gitlab-stream defaults overridden by
+// BuildResource constructs the OTel resource with gitlab-jetstream defaults overridden by
 // OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES.
 func BuildResource(ctx context.Context, defaultServiceName, serviceVersion string) (*resource.Resource, error) {
 	if defaultServiceName == "" {

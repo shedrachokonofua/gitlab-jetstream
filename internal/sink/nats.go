@@ -17,10 +17,10 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/shdrch/gitlab-stream/internal/config"
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/telemetry"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/config"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/telemetry"
 )
 
 type jetStreamPublisher interface {
@@ -40,7 +40,7 @@ type NATSSink struct {
 // ConnectNATS dials NATS using the provided configuration (shared by serve, verify, and tail).
 func ConnectNATS(cfg config.NATSConfig, logger *slog.Logger, onConnected, onDisconnected func()) (*nats.Conn, error) {
 	opts := []nats.Option{
-		nats.Name("gitlab-stream"),
+		nats.Name("gitlab-jetstream"),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2 * time.Second),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
@@ -221,7 +221,7 @@ func (s *NATSSink) Publish(ctx context.Context, ev event.Envelope) error {
 	if ev.Domain != "" && ev.Verb != "" {
 		spanName = fmt.Sprintf("publish %s.%s", ev.Domain, ev.Verb)
 	}
-	spanCtx, span := telemetry.Tracer("gitlab-stream.nats").Start(
+	spanCtx, span := telemetry.Tracer("gitlab-jetstream.nats").Start(
 		ctx,
 		spanName,
 		trace.WithSpanKind(trace.SpanKindProducer),

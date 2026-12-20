@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/shdrch/gitlab-stream/internal/cache"
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/pgcdc"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/cache"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/pgcdc"
 )
 
 // Domain 6: Personal Access Tokens (<prefix>.security.pat.created / .revoked)

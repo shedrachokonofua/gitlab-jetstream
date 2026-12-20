@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pglogrepl"
 
-	"github.com/shdrch/gitlab-stream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
 )
 
 // Op represents a PostgreSQL WAL row operation.

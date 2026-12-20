@@ -1,4 +1,4 @@
-# `gitlab-stream` — Architecture & Specification
+# `gitlab-jetstream` — Architecture & Specification
 
 > **Status:** Draft design specification
 > **Language:** Go (static single binary, MIT license)
@@ -14,7 +14,7 @@ Self-hosted GitLab instances expose fragmented, brittle event primitives:
 - **Fire-and-forget HTTP delivery** — silent circuit-breaking after consecutive failures, no durable replay, no consumer groups, no subject wildcard filtering, and inconsistent JSON payloads.
 - **Limited audit streaming in CE** — security-critical mutations (PAT usage from new IPs, cross-project `CI_JOB_TOKEN` access, branch protection weakening, runner registration, auth events) stay inside PostgreSQL.
 
-GitLab's own `siphon` project validated **Go + PostgreSQL logical replication (`pgoutput`) → NATS JetStream** for mirroring raw tables into ClickHouse for analytics. **`gitlab-stream`** sits one layer higher as a **semantic domain event bus**:
+GitLab's own `siphon` project validated **Go + PostgreSQL logical replication (`pgoutput`) → NATS JetStream** for mirroring raw tables into ClickHouse for analytics. **`gitlab-jetstream`** sits one layer higher as a **semantic domain event bus**:
 
 1. Reads GitLab's existing PostgreSQL WAL (`pgoutput`) with **zero triggers, zero schema modifications, and zero secret leakage** (using PostgreSQL 15+ publication column lists inside Postgres).
 2. Receives GitLab Container Registry notifications (`/registry`) on the same binary for Docker/OCI image and Helm chart pushes.
@@ -30,7 +30,7 @@ flowchart LR
     subgraph GitLabHost["GitLab Host / Pod"]
         PG["GitLab PostgreSQL 15+\nwal_level=logical · max_slot_wal_keep_size=2GB\nColumn-filtered Publication (zero secrets)\nLoopback only (127.0.0.1:5432)"]
         REG["GitLab Container Registry\nregistry['notifications'] -> 127.0.0.1:9095"]
-        GS["gitlab-stream (Go)\npglogrepl (pgoutput) + /registry HTTP\nIn-memory metadata & transition cache\n/metrics · /healthz · /readyz"]
+        GS["gitlab-jetstream (Go)\npglogrepl (pgoutput) + /registry HTTP\nIn-memory metadata & transition cache\n/metrics · /healthz · /readyz"]
         PG -- "pgoutput WAL\n(127.0.0.1:5432)" --> GS
         REG -- "HTTP POST\n(127.0.0.1:9095)" --> GS
     end
@@ -275,16 +275,16 @@ postgresql['listen_address'] = '127.0.0.1'
 postgresql['md5_auth_cidr_addresses'] = ['127.0.0.1/32']
 ```
 
-- **Disk protection:** `max_slot_wal_keep_size = '2GB'` bounds retained WAL if `gitlab-stream` is offline for an extended period. On slot invalidation, `gitlab-stream` recreates the slot on reconnect, refreshes its metadata cache, increments `gitlab_stream_pg_slot_resets_total`, and publishes `<prefix>.admin.stream.slot_reset`.
-- **PostgreSQL major upgrades (`gitlab-ctl pg-upgrade`):** Stop `gitlab-stream`, drop slot `gitlab_stream`, run `pg-upgrade`, restart `gitlab-stream` (slot auto-recreates on boot).
-- **Schema drift guard:** On startup, `gitlab-stream` checks `information_schema.columns` against its expected column list, logs any renamed/missing columns, and increments `gitlab_stream_schema_mismatch_total{table,column}`.
+- **Disk protection:** `max_slot_wal_keep_size = '2GB'` bounds retained WAL if `gitlab-jetstream` is offline for an extended period. On slot invalidation, `gitlab-jetstream` recreates the slot on reconnect, refreshes its metadata cache, increments `gitlab_stream_pg_slot_resets_total`, and publishes `<prefix>.admin.stream.slot_reset`.
+- **PostgreSQL major upgrades (`gitlab-ctl pg-upgrade`):** Stop `gitlab-jetstream`, drop slot `gitlab_stream`, run `pg-upgrade`, restart `gitlab-jetstream` (slot auto-recreates on boot).
+- **Schema drift guard:** On startup, `gitlab-jetstream` checks `information_schema.columns` against its expected column list, logs any renamed/missing columns, and increments `gitlab_stream_schema_mismatch_total{table,column}`.
 
 ---
 
 ## 6. Delivery Semantics, Buffering & Security Boundaries
 
 1. **Transaction-atomic publish + LSN commit barrier:**
-   - Inside a PG transaction (`BeginMessage` → `Insert`/`Update`/`Delete` → `CommitMessage`), `gitlab-stream` buffers normalized CloudEvents in memory (joining intra-transaction pairs like `events` + `push_event_payloads`, `merge_request_diffs` + `merge_request_diff_files`, and `notes` + `system_note_metadata` + `*_user_mentions`).
+   - Inside a PG transaction (`BeginMessage` → `Insert`/`Update`/`Delete` → `CommitMessage`), `gitlab-jetstream` buffers normalized CloudEvents in memory (joining intra-transaction pairs like `events` + `push_event_payloads`, `merge_request_diffs` + `merge_request_diff_files`, and `notes` + `system_note_metadata` + `*_user_mentions`).
    - On `CommitMessage`, every CloudEvent is published to NATS JetStream with `Nats-Msg-Id` and awaited for `PubAck`.
    - `StandbyStatusUpdate` advances `flushedLSN` **only after** all `PubAck`s succeed. A crash before `PubAck` causes PG to replay the transaction on reconnect while JetStream deduplicates already-acked messages via `Nats-Msg-Id`.
 2. **Noise elimination:**
@@ -300,8 +300,8 @@ postgresql['md5_auth_cidr_addresses'] = ['127.0.0.1/32']
 ### 7.1 Repository Layout
 
 ```text
-gitlab-stream/
-├── cmd/gitlab-stream/main.go        # Subcommands: serve, bootstrap-sql, verify, tail
+gitlab-jetstream/
+├── cmd/gitlab-jetstream/main.go        # Subcommands: serve, bootstrap-sql, verify, tail
 ├── internal/
 │   ├── config/                      # YAML + GITLAB_STREAM_* env overrides + validation
 │   ├── event/                       # CloudEvents 1.0 envelope, Actor, Entity, Transition, subject sanitizer
@@ -330,10 +330,10 @@ gitlab-stream/
 - Stdlib `log/slog`, `net/http`, `crypto/tls`, `crypto/subtle`
 
 ### 7.3 CLI Subcommands
-- `gitlab-stream serve --config /etc/gitlab-stream/config.yaml` — runs PG CDC + Registry HTTP receiver + metrics/health server.
-- `gitlab-stream bootstrap-sql --role gitlab_stream --publication gitlab_stream_events` — prints exact idempotent PG 15+ SQL (least-privilege role, column-level grants, column/row-filtered publication).
-- `gitlab-stream verify --config ...` — one-shot preflight verifying PG `wal_level=logical`, slot permissions, schema compatibility across all tables, and NATS TLS/auth/stream reachability.
-- `gitlab-stream tail --config ... "gitlab.>"` — live colorized JetStream event viewer for operators and debugging.
+- `gitlab-jetstream serve --config /etc/gitlab-jetstream/config.yaml` — runs PG CDC + Registry HTTP receiver + metrics/health server.
+- `gitlab-jetstream bootstrap-sql --role gitlab_stream --publication gitlab_stream_events` — prints exact idempotent PG 15+ SQL (least-privilege role, column-level grants, column/row-filtered publication).
+- `gitlab-jetstream verify --config ...` — one-shot preflight verifying PG `wal_level=logical`, slot permissions, schema compatibility across all tables, and NATS TLS/auth/stream reachability.
+- `gitlab-jetstream tail --config ... "gitlab.>"` — live colorized JetStream event viewer for operators and debugging.
 
 ### 7.4 Prometheus Metrics (`/metrics`)
 - `gitlab_stream_events_published_total{source,domain,verb}`

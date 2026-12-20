@@ -5,8 +5,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
 )
 
 // User holds non-sensitive identity metadata from GitLab's `users` table.

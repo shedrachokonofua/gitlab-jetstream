@@ -3,7 +3,7 @@ package sink
 import (
 	"context"
 
-	"github.com/shdrch/gitlab-stream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
 )
 
 // Sink publishes normalized CloudEvents 1.0 envelopes durably.

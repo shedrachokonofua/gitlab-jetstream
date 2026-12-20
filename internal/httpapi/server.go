@@ -6,8 +6,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/telemetry"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/telemetry"
 )
 
 // ReadinessCheck reports live readiness for a single subsystem.

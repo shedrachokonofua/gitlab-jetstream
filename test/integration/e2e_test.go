@@ -24,14 +24,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/shdrch/gitlab-stream/internal/cache"
-	"github.com/shdrch/gitlab-stream/internal/config"
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/normalize"
-	"github.com/shdrch/gitlab-stream/internal/pgcdc"
-	"github.com/shdrch/gitlab-stream/internal/registry"
-	"github.com/shdrch/gitlab-stream/internal/sink"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/cache"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/config"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/normalize"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/pgcdc"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/registry"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/sink"
 )
 
 func freePort(t *testing.T) int {

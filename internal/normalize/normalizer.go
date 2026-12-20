@@ -6,11 +6,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shdrch/gitlab-stream/internal/cache"
-	"github.com/shdrch/gitlab-stream/internal/config"
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/pgcdc"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/cache"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/config"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/pgcdc"
 )
 
 // Normalizer converts committed PostgreSQL transactions into canonical CloudEvents 1.0 envelopes.

@@ -9,9 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/shdrch/gitlab-stream/internal/config"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/sink"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/config"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/sink"
 )
 
 // SchemaMismatch records an expected table/column missing in the connected PostgreSQL database.

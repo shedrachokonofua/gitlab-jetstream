@@ -8,10 +8,10 @@ import (
 
 	"github.com/jackc/pglogrepl"
 
-	"github.com/shdrch/gitlab-stream/internal/cache"
-	"github.com/shdrch/gitlab-stream/internal/config"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/pgcdc"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/cache"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/config"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/pgcdc"
 )
 
 func cols(kv ...string) map[string]*string {

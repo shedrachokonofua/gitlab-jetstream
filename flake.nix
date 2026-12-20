@@ -1,5 +1,5 @@
 {
-  description = "gitlab-stream: Unified GitLab event stream (PG logical replication + Registry -> NATS JetStream)";
+  description = "gitlab-jetstream: Unified GitLab event stream (PG logical replication + Registry -> NATS JetStream)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

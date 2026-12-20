@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
 )
 
 func TestStdoutSinkWritesJSONL(t *testing.T) {

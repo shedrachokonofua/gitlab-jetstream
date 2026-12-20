@@ -18,23 +18,23 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/shdrch/gitlab-stream/internal/cache"
-	"github.com/shdrch/gitlab-stream/internal/config"
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/httpapi"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/normalize"
-	"github.com/shdrch/gitlab-stream/internal/pgcdc"
-	"github.com/shdrch/gitlab-stream/internal/registry"
-	"github.com/shdrch/gitlab-stream/internal/sink"
-	"github.com/shdrch/gitlab-stream/internal/telemetry"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/cache"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/config"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/httpapi"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/normalize"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/pgcdc"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/registry"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/sink"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/telemetry"
 )
 
 var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintf(os.Stderr, "gitlab-stream: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gitlab-jetstream: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -55,7 +55,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "tail":
 		return runTail(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
-		_, _ = fmt.Fprintf(stdout, "gitlab-stream %s\n", version)
+		_, _ = fmt.Fprintf(stdout, "gitlab-jetstream %s\n", version)
 		return nil
 	case "help", "--help", "-h":
 		printUsage(stdout)
@@ -67,7 +67,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, `Usage: gitlab-stream <command> [flags]
+	_, _ = fmt.Fprintln(w, `Usage: gitlab-jetstream <command> [flags]
 
 Commands:
   serve           Run PostgreSQL CDC consumer, Registry webhook receiver, and /metrics HTTP server

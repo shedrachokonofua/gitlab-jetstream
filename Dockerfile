@@ -14,12 +14,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
-    -o /out/gitlab-stream ./cmd/gitlab-stream
+    -o /out/gitlab-jetstream ./cmd/gitlab-jetstream
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 WORKDIR /
-COPY --from=builder /out/gitlab-stream /gitlab-stream
+COPY --from=builder /out/gitlab-jetstream /gitlab-jetstream
 USER nonroot:nonroot
 EXPOSE 9095
-ENTRYPOINT ["/gitlab-stream"]
+ENTRYPOINT ["/gitlab-jetstream"]
 CMD ["serve"]

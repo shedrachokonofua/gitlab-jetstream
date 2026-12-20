@@ -1,4 +1,4 @@
-# `gitlab-stream`
+# `gitlab-jetstream`
 
 **Unified GitLab event stream in Go: PostgreSQL 15+ logical replication (`pgoutput`) + Container Registry notifications → NATS JetStream.**
 
@@ -8,15 +8,15 @@
 [![NATS JetStream](https://img.shields.io/badge/NATS-JetStream-27AAE1?logo=nats.io&logoColor=white)](#cloudevents-10-envelope--subject-hierarchy)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-`gitlab-stream` turns self-hosted GitLab CE/EE (`17.x`–`19.x`) into a durable, secret-free event bus covering developer workflows, CI/CD, Terraform state, container images, and security/admin audit events — without touching GitLab's database schema or managing per-repository webhooks.
+`gitlab-jetstream` turns self-hosted GitLab CE/EE (`17.x`–`19.x`) into a durable, secret-free event bus covering developer workflows, CI/CD, Terraform state, container images, and security/admin audit events — without touching GitLab's database schema or managing per-repository webhooks.
 
 ---
 
-## Why `gitlab-stream`?
+## Why `gitlab-jetstream`?
 
 Self-hosted GitLab CE lacks group webhooks, misses critical lifecycle & security signals in system hooks, and delivers fire-and-forget HTTP callbacks with silent circuit-breaking.
 
-| Capability | GitLab CE Webhooks | System Hooks | Raw CDC (Table Mirror) | **`gitlab-stream`** |
+| Capability | GitLab CE Webhooks | System Hooks | Raw CDC (Table Mirror) | **`gitlab-jetstream`** |
 | --- | :---: | :---: | :---: | :---: |
 | Single instance-wide setup (no per-repo config) | ✗ | ✓ | ✓ | **✓** |
 | Zero DB schema changes / zero triggers | ✓ | ✓ | ✓ | **✓** |
@@ -37,7 +37,7 @@ flowchart LR
     subgraph GitLabHost["GitLab Host / Pod (Loopback Only)"]
         PG["GitLab PostgreSQL 15+/17\nwal_level=logical · max_slot_wal_keep_size=2GB\nColumn-allowlisted Publication (zero secrets)\n127.0.0.1:5432"]
         REG["GitLab Container Registry\nregistry['notifications'] -> 127.0.0.1:9095"]
-        GS["gitlab-stream (Go static binary)\npglogrepl (pgoutput) + /registry HTTP\nMVCC snapshot-LSN bounded cache\n/metrics · /healthz · /readyz"]
+        GS["gitlab-jetstream (Go static binary)\npglogrepl (pgoutput) + /registry HTTP\nMVCC snapshot-LSN bounded cache\n/metrics · /healthz · /readyz"]
         PG -- "pgoutput WAL" --> GS
         REG -- "Bearer HTTP POST" --> GS
     end
@@ -288,10 +288,10 @@ postgresql['max_slot_wal_keep_size'] = '2GB'
 postgresql['listen_address'] = '127.0.0.1'
 postgresql['md5_auth_cidr_addresses'] = ['127.0.0.1/32']
 
-# Optional: Container Registry push/delete notifications -> gitlab-stream /registry
+# Optional: Container Registry push/delete notifications -> gitlab-jetstream /registry
 registry['notifications'] = [
   {
-    'name' => 'gitlab-stream',
+    'name' => 'gitlab-jetstream',
     'url' => 'http://127.0.0.1:9095/registry',
     'timeout' => '500ms',
     'threshold' => 5,
@@ -310,7 +310,7 @@ Apply with `gitlab-ctl reconfigure` and restart PostgreSQL once if changing `wal
 `bootstrap-sql` outputs idempotent PostgreSQL 15+ SQL (with `to_regclass(...)` guards around optional tables for cross-version compatibility):
 
 ```bash
-gitlab-stream bootstrap-sql \
+gitlab-jetstream bootstrap-sql \
   --role gitlab_stream \
   --publication gitlab_stream_events \
   | gitlab-psql
@@ -331,7 +331,7 @@ For local debugging without NATS, set `nats.mode: stdout` (or `GITLAB_STREAM_NAT
 ### 4. Run Read-Only Preflight Verification
 
 ```bash
-gitlab-stream verify --config /etc/gitlab-stream/config.yaml
+gitlab-jetstream verify --config /etc/gitlab-jetstream/config.yaml
 ```
 
 Checks PostgreSQL connectivity, `wal_level=logical`, `REPLICATION` privilege, publication existence, replication slot status, schema compatibility across all expected tables/columns, and NATS connectivity + stream presence (strictly read-only — never mutates NATS or PostgreSQL).
@@ -340,11 +340,11 @@ Checks PostgreSQL connectivity, `wal_level=logical`, `REPLICATION` privilege, pu
 
 ```bash
 # Run CDC consumer + /registry webhook receiver + /healthz /readyz /metrics
-gitlab-stream serve --config /etc/gitlab-stream/config.yaml
+gitlab-jetstream serve --config /etc/gitlab-jetstream/config.yaml
 
 # Watch live colorized events on NATS JetStream
-gitlab-stream tail --config /etc/gitlab-stream/config.yaml "gitlab.>"
-gitlab-stream tail --config /etc/gitlab-stream/config.yaml --deliver last --json "gitlab.security.>"
+gitlab-jetstream tail --config /etc/gitlab-jetstream/config.yaml "gitlab.>"
+gitlab-jetstream tail --config /etc/gitlab-jetstream/config.yaml --deliver last --json "gitlab.security.>"
 ```
 
 ---
@@ -353,11 +353,11 @@ gitlab-stream tail --config /etc/gitlab-stream/config.yaml --deliver last --json
 
 | Command | Description | Key Flags |
 | --- | --- | --- |
-| `gitlab-stream serve` | Run PG logical replication consumer, `/registry` HTTP receiver, and observability server | `--config <path>` |
-| `gitlab-stream bootstrap-sql` | Print idempotent PG 15+ role, column grants, and publication SQL | `--role`, `--publication`, `--include-jobs=true\|false` |
-| `gitlab-stream verify` | Read-only preflight checks against PG and NATS JetStream | `--config <path>` |
-| `gitlab-stream tail [subject]` | Live colorized JetStream event viewer (defaults to `<prefix>.>`) | `--config`, `--deliver new\|last\|all`, `--json`, `--no-color` |
-| `gitlab-stream version` | Print binary version | — |
+| `gitlab-jetstream serve` | Run PG logical replication consumer, `/registry` HTTP receiver, and observability server | `--config <path>` |
+| `gitlab-jetstream bootstrap-sql` | Print idempotent PG 15+ role, column grants, and publication SQL | `--role`, `--publication`, `--include-jobs=true\|false` |
+| `gitlab-jetstream verify` | Read-only preflight checks against PG and NATS JetStream | `--config <path>` |
+| `gitlab-jetstream tail [subject]` | Live colorized JetStream event viewer (defaults to `<prefix>.>`) | `--config`, `--deliver new\|last\|all`, `--json`, `--no-color` |
+| `gitlab-jetstream version` | Print binary version | — |
 
 ---
 
@@ -383,13 +383,13 @@ The HTTP server (`http.listen_addr`, default `127.0.0.1:9095`) exposes:
 
 ## Operations & Upgrades
 
-- **Disk protection:** `max_slot_wal_keep_size = '2GB'` bounds retained WAL if `gitlab-stream` is offline for an extended outage. If PostgreSQL invalidates the slot, `gitlab-stream` automatically drops/recreates it on reconnect, refreshes its cache, increments `gitlab_stream_pg_slot_resets_total`, and emits `<prefix>.admin.stream.slot_reset` so downstream consumers can reconcile.
+- **Disk protection:** `max_slot_wal_keep_size = '2GB'` bounds retained WAL if `gitlab-jetstream` is offline for an extended outage. If PostgreSQL invalidates the slot, `gitlab-jetstream` automatically drops/recreates it on reconnect, refreshes its cache, increments `gitlab_stream_pg_slot_resets_total`, and emits `<prefix>.admin.stream.slot_reset` so downstream consumers can reconcile.
 - **PostgreSQL major upgrades (`gitlab-ctl pg-upgrade`):**
-  1. Stop `gitlab-stream`.
+  1. Stop `gitlab-jetstream`.
   2. Drop the replication slot: `SELECT pg_drop_replication_slot('gitlab_stream');`
   3. Run `gitlab-ctl pg-upgrade`.
-  4. Start `gitlab-stream` (the slot auto-recreates on boot).
-- **GitLab schema drift:** On every connect, `gitlab-stream` inspects `information_schema.columns`, logs any renamed/missing columns, and increments `gitlab_stream_schema_mismatch_total{table,column}` without crashing.
+  4. Start `gitlab-jetstream` (the slot auto-recreates on boot).
+- **GitLab schema drift:** On every connect, `gitlab-jetstream` inspects `information_schema.columns`, logs any renamed/missing columns, and increments `gitlab_stream_schema_mismatch_total{table,column}` without crashing.
 
 ---
 
@@ -404,7 +404,7 @@ task vet                # go vet ./...
 task lint               # golangci-lint run ./...
 task test               # offline unit tests with -race (all 6 domains + secret-stripping invariants)
 task test:integration   # real PostgreSQL 17 + real nats-server -js end-to-end & crash-restart tests
-task build              # static CGO_ENABLED=0 binary -> bin/gitlab-stream
+task build              # static CGO_ENABLED=0 binary -> bin/gitlab-jetstream
 ```
 
 See [DESIGN.md](./DESIGN.md) for the deeper architecture notes and specification.

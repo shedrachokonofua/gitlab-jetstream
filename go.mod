@@ -1,4 +1,4 @@
-module github.com/shdrch/gitlab-stream
+module github.com/shedrachokonofua/gitlab-jetstream
 
 go 1.26.0
 

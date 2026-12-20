@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/shdrch/gitlab-stream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
 )
 
 func TestBoundedMapEvictionAndConcurrency(t *testing.T) {

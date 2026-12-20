@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/shdrch/gitlab-stream/internal/cache"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/cache"
 )
 
 // BootstrapCache loads non-sensitive metadata and prior-state transition baselines from PostgreSQL

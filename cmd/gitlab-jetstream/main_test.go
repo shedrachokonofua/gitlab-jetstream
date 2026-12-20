@@ -11,7 +11,7 @@ func TestCLISubcommands(t *testing.T) {
 	if err := run([]string{"version"}, &out, &errBuf); err != nil {
 		t.Fatalf("version failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "gitlab-stream") {
+	if !strings.Contains(out.String(), "gitlab-jetstream") {
 		t.Errorf("unexpected version output: %q", out.String())
 	}
 

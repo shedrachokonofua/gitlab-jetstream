@@ -18,10 +18,10 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/shdrch/gitlab-stream/internal/config"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
-	"github.com/shdrch/gitlab-stream/internal/sink"
-	"github.com/shdrch/gitlab-stream/internal/telemetry"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/config"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/sink"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/telemetry"
 )
 
 // Consumer streams PostgreSQL logical replication WAL via pgoutput, buffers transactions,

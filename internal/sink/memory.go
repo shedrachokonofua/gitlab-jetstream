@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/shdrch/gitlab-stream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
 )
 
 // MemorySink records published events in memory for tests.

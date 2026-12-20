@@ -7,8 +7,8 @@ import (
 	"io"
 	"sync"
 
-	"github.com/shdrch/gitlab-stream/internal/event"
-	"github.com/shdrch/gitlab-stream/internal/metrics"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
+	"github.com/shedrachokonofua/gitlab-jetstream/internal/metrics"
 )
 
 // StdoutSink writes each CloudEvent as a single JSON line (JSONL) with its target NATS subject.
