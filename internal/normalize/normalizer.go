@@ -38,19 +38,20 @@ func New(externalURL, subjectPrefix string, emitCfg config.EmitConfig, store *ca
 type txContext struct {
 	tx              pgcdc.Transaction
 	seq             int
-	inReplay        bool                              // true when tx.FinalLSN <= cache.BootstrapLSN()
-	pushEvents      map[int64]pgcdc.RowChange         // events.id -> row (action=5)
-	mrDiffFiles     map[int64][]pgcdc.RowChange       // merge_request_diff_id -> files
-	mrDiffsByMR     map[int64][]pgcdc.RowChange       // merge_request_id -> diffs
-	mrMetricsByMR   map[int64]pgcdc.RowChange         // merge_request_id -> metrics
-	mrClosingIssues map[int64][]int64                 // merge_request_id -> issue_ids
-	sysNoteMeta     map[int64]pgcdc.RowChange         // note_id -> system_note_metadata
-	noteMentions    map[int64][]pgcdc.RowChange       // note_id -> *_user_mentions rows
-	pkgFilesByPkg   map[int64][]pgcdc.RowChange       // package_id -> packages_package_files
-	helmByFile      map[int64]pgcdc.RowChange         // package_file_id -> packages_helm_file_metadata
-	protPushLevels  map[int64][]pgcdc.RowChange       // protected_branch_id -> push access levels
-	protMergeLevels map[int64][]pgcdc.RowChange       // protected_branch_id -> merge access levels
-	emittedMRDiffs  map[int64]bool                    // tracks diffs already emitted via mr.opened
+	inReplay        bool                        // true when tx.FinalLSN <= cache.BootstrapLSN()
+	pushEvents      map[int64]pgcdc.RowChange   // events.id -> row (action=5)
+	mrDiffFiles     map[int64][]pgcdc.RowChange // merge_request_diff_id -> files
+	mrDiffsByMR     map[int64][]pgcdc.RowChange // merge_request_id -> diffs
+	mrMetricsByMR   map[int64]pgcdc.RowChange   // merge_request_id -> metrics
+	mrClosingIssues map[int64][]int64           // merge_request_id -> issue_ids
+	sysNoteMeta     map[int64]pgcdc.RowChange   // note_id -> system_note_metadata
+	noteMentions    map[int64][]pgcdc.RowChange // note_id -> *_user_mentions rows
+	pkgFilesByPkg   map[int64][]pgcdc.RowChange // package_id -> packages_package_files
+	helmByFile      map[int64]pgcdc.RowChange   // package_file_id -> packages_helm_file_metadata
+	protPushLevels  map[int64][]pgcdc.RowChange // protected_branch_id -> push access levels
+	protMergeLevels map[int64][]pgcdc.RowChange // protected_branch_id -> merge access levels
+	emittedMRDiffs  map[int64]bool              // tracks diffs already emitted via mr.opened
+	movedFrom       map[int64]string            // project ID -> full path before this transaction
 }
 
 // isFutureBootstrap reports whether a cached entry originated from a bootstrap snapshot
@@ -123,6 +124,7 @@ func (n *Normalizer) NormalizeTx(tx pgcdc.Transaction) []event.Envelope {
 		protPushLevels:  make(map[int64][]pgcdc.RowChange),
 		protMergeLevels: make(map[int64][]pgcdc.RowChange),
 		emittedMRDiffs:  make(map[int64]bool),
+		movedFrom:       make(map[int64]string),
 	}
 
 	// Pass 1: update metadata lookup caches & index intra-transaction join rows.
@@ -297,6 +299,10 @@ func (n *Normalizer) NormalizeTx(tx pgcdc.Transaction) []event.Envelope {
 			if ev, ok := n.handleProject(tc, ch); ok {
 				out = append(out, ev)
 			}
+		case "routes":
+			if ev, ok := n.handleProjectRoute(tc, ch); ok {
+				out = append(out, ev)
+			}
 		case "namespaces":
 			if ev, ok := n.handleNamespace(tc, ch); ok {
 				out = append(out, ev)
@@ -341,7 +347,14 @@ func (n *Normalizer) indexAndUpdateMetadata(tc *txContext, ch pgcdc.RowChange) {
 		if ch.Op == pgcdc.OpDelete {
 			return
 		}
-		n.cache.ApplyRoute(ch.String("source_type"), ch.Int64("source_id"), ch.String("path"))
+		sourceType, id, path := ch.String("source_type"), ch.Int64("source_id"), ch.String("path")
+		if sourceType == "Project" && ch.Op == pgcdc.OpUpdate {
+			old, ok, fromBoot := n.cache.Projects.GetWithOrigin(id)
+			if ok && old.FullPath != "" && (old.FullPath != path || tc.isFutureBootstrap(fromBoot)) {
+				tc.movedFrom[id] = old.FullPath
+			}
+		}
+		n.cache.ApplyRoute(sourceType, id, path)
 
 	case "labels":
 		id := ch.Int64("id")

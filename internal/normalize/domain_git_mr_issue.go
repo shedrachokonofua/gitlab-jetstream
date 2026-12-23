@@ -182,14 +182,21 @@ func (n *Normalizer) handleMergeRequest(tc *txContext, ch pgcdc.RowChange) (even
 
 	n.cache.MergeRequests.Set(id, mr)
 
-	// UPDATE: emit .mr.ready / .mr.drafted when draft flips; otherwise drop updated_at churn.
-	if existed && prev.Draft != mr.Draft {
-		verb := "ready"
-		from, to := "draft", "ready"
-		if mr.Draft {
-			verb = "drafted"
-			from, to = "ready", "draft"
-		}
+	// UPDATE: emit .mr.ready / .mr.drafted when draft flips, .mr.edited when only the title or
+	// target branch changes; otherwise drop updated_at churn. A state cached from a diff alone
+	// has neither title nor target to compare with.
+	var verb string
+	var transition *event.Transition
+	switch {
+	case existed && prev.Draft != mr.Draft && mr.Draft:
+		verb, transition = "drafted", &event.Transition{From: "ready", To: "draft"}
+	case existed && prev.Draft != mr.Draft:
+		verb, transition = "ready", &event.Transition{From: "draft", To: "ready"}
+	case prev.Title != "" && prev.Title != mr.Title,
+		prev.TargetBranch != "" && prev.TargetBranch != mr.TargetBranch:
+		verb = "edited"
+	}
+	if verb != "" {
 		actorID := ch.Int64("updated_by_id")
 		if actorID <= 0 {
 			actorID = mr.AuthorID
@@ -207,7 +214,7 @@ func (n *Normalizer) handleMergeRequest(tc *txContext, ch pgcdc.RowChange) (even
 			Verb:        verb,
 			Actor:       n.cache.ResolveActor(actorID),
 			Entity:      ent,
-			Transition:  &event.Transition{From: from, To: to},
+			Transition:  transition,
 			Fields: map[string]any{
 				"title":         mr.Title,
 				"source_branch": mr.SourceBranch,

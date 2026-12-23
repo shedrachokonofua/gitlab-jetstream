@@ -3,6 +3,7 @@ package normalize
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/shedrachokonofua/gitlab-jetstream/internal/cache"
 	"github.com/shedrachokonofua/gitlab-jetstream/internal/event"
@@ -1051,6 +1052,28 @@ func (n *Normalizer) handleProject(tc *txContext, ch pgcdc.RowChange) (event.Env
 		verb = "deleted"
 	}
 
+	return n.projectEvent(tc, cur, verb, n.txTime(tc, ch.Time("updated_at")), n.cache.ResolveActor(ch.Int64("creator_id"))), true
+}
+
+// A project's path changes when it is renamed or transferred, or when that happens to a
+// group above it. GitLab then rewrites the project's row in `routes` in every case, while
+// its row in `projects` may not change at all.
+func (n *Normalizer) handleProjectRoute(tc *txContext, ch pgcdc.RowChange) (event.Envelope, bool) {
+	id := ch.Int64("source_id")
+	previous, moved := tc.movedFrom[id]
+	if ch.String("source_type") != "Project" || !moved {
+		n.drop("routes", "unchanged_state")
+		return event.Envelope{}, false
+	}
+	delete(tc.movedFrom, id)
+	cur, _ := n.cache.Projects.Get(id)
+	ev := n.projectEvent(tc, cur, "updated", n.txTime(tc, ch.Time("updated_at")), nil)
+	ev.Data["previous_path"] = previous
+	return ev, true
+}
+
+func (n *Normalizer) projectEvent(tc *txContext, cur cache.Project, verb string, at time.Time, actor *event.Actor) event.Envelope {
+	id := cur.ID
 	fullPath := cur.FullPath
 	if fullPath == "" {
 		fullPath = n.cache.ResolveProjectPath(id)
@@ -1062,11 +1085,11 @@ func (n *Normalizer) handleProject(tc *txContext, ch pgcdc.RowChange) (event.Env
 		NATSSubject: event.AdminSubject(n.prefix, "project", verb),
 		Type:        event.EventType(n.prefix, "admin", "project", verb),
 		CESubject:   fmt.Sprintf("admin/projects/%d", id),
-		Time:        n.txTime(tc, ch.Time("updated_at")),
+		Time:        at,
 		Sequence:    int64(tc.tx.FinalLSN),
 		Domain:      "admin",
 		Verb:        verb,
-		Actor:       n.cache.ResolveActor(ch.Int64("creator_id")),
+		Actor:       actor,
 		Entity:      &event.Entity{Kind: "project", ID: id, ProjectID: id, Project: fullPath, Group: event.GroupFromProjectPath(fullPath)},
 		Fields: map[string]any{
 			"path":             fullPath,
@@ -1074,7 +1097,7 @@ func (n *Normalizer) handleProject(tc *txContext, ch pgcdc.RowChange) (event.Env
 			"archived":         cur.Archived,
 			"pending_delete":   cur.PendingDelete,
 		},
-	}), true
+	})
 }
 
 func visibilityName(v int32) string {

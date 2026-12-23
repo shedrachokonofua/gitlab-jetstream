@@ -664,3 +664,74 @@ func TestCrashRestartBootstrapReplaySemantics(t *testing.T) {
 		t.Fatalf("expected post-bootstrap churn on pipeline 51 to be dropped, got %d", len(evs))
 	}
 }
+
+func TestProjectPathChanges(t *testing.T) {
+	norm, store, _ := newTestNormalizer()
+	route := func(sourceType, id, path string) pgcdc.RowChange {
+		return pgcdc.RowChange{Table: "routes", Op: pgcdc.OpUpdate, Columns: cols("id", "1", "source_type", sourceType, "source_id", id, "path", path)}
+	}
+	normalize := func(lsn uint64, changes ...pgcdc.RowChange) []string {
+		t.Helper()
+		var got []string
+		for _, ev := range norm.NormalizeTx(pgcdc.Transaction{FinalLSN: pglogrepl.LSN(lsn), Changes: changes}) {
+			if ev.NATSSubject != "gitlab.admin.project.updated" {
+				t.Fatalf("unexpected subject %q", ev.NATSSubject)
+			}
+			got = append(got, ev.Data["previous_path"].(string)+" -> "+ev.Data["path"].(string))
+		}
+		return got
+	}
+	expect := func(what string, got []string, want ...string) {
+		t.Helper()
+		if strings.Join(got, "; ") != strings.Join(want, "; ") {
+			t.Fatalf("%s: got %v, want %v", what, got, want)
+		}
+	}
+
+	rename := pgcdc.RowChange{Table: "projects", Op: pgcdc.OpUpdate, Columns: cols("id", "14", "namespace_id", "11", "path", "gateway", "visibility_level", "0", "archived", "f")}
+	expect("rename", normalize(100, rename, route("Project", "14", "acme/platform/gateway")),
+		"acme/platform/api -> acme/platform/gateway")
+	expect("same path again", normalize(101, route("Project", "14", "acme/platform/gateway")))
+
+	// Renaming a group rewrites the routes below it, and no row in `projects`.
+	expect("group rename", normalize(102,
+		route("Namespace", "11", "acme/core"),
+		route("Project", "14", "acme/core/gateway"),
+		route("Project", "15", "acme/core/infra")),
+		"acme/platform/gateway -> acme/core/gateway", "acme/platform/infra -> acme/core/infra")
+
+	// A project seen for the first time is told of by its `created` event.
+	expect("unknown project", normalize(103, route("Project", "99", "acme/new")))
+
+	// After a crash the snapshot may hold the new path already. The change is told all the same.
+	store.Projects.SetBootstrapped(14, cache.Project{ID: 14, NamespaceID: 11, Path: "edge", FullPath: "acme/core/edge"})
+	store.SetBootstrapLSN(5000)
+	expect("replay", normalize(4500, route("Project", "14", "acme/core/edge")), "acme/core/edge -> acme/core/edge")
+}
+
+func TestMergeRequestEdited(t *testing.T) {
+	norm, store, _ := newTestNormalizer()
+	store.MergeRequests.Set(5, cache.MRState{ID: 5, IID: 3, ProjectID: 14, Title: "one", SourceBranch: "topic", TargetBranch: "main"})
+	store.MergeRequests.Set(6, cache.MRState{ID: 6, DiffCount: 1})
+	update := func(id, title, target, draft string) []string {
+		var got []string
+		for _, ev := range norm.NormalizeTx(pgcdc.Transaction{FinalLSN: 100, Changes: []pgcdc.RowChange{
+			{Table: "merge_requests", Op: pgcdc.OpUpdate, Columns: cols("id", id, "iid", "3", "target_project_id", "14", "title", title, "source_branch", "topic", "target_branch", target, "draft", draft)},
+		}}) {
+			got = append(got, ev.Type)
+		}
+		return got
+	}
+	for _, tc := range []struct{ name, id, title, target, draft, want string }{
+		{"churn", "5", "one", "main", "f", ""},
+		{"title", "5", "two", "main", "f", "gitlab.mr.edited.v1"},
+		{"target", "5", "two", "release", "f", "gitlab.mr.edited.v1"},
+		{"again", "5", "two", "release", "f", ""},
+		{"draft renames too", "5", "Draft: two", "release", "t", "gitlab.mr.drafted.v1"},
+		{"known only from a diff", "6", "three", "main", "f", ""},
+	} {
+		if got := strings.Join(update(tc.id, tc.title, tc.target, tc.draft), ","); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

@@ -535,6 +535,10 @@ VALUES (1, 14, 'Project', 'acme/api', 'Acme / API');
 		 INSERT INTO public.ci_variables (id, project_id, key, environment_scope, protected, masked, encrypted_value, encrypted_value_salt, encrypted_value_iv)
 		 VALUES (402, 14, 'API_SECRET', 'prod', true, true, 'SUPER_SECRET_CI_VALUE', 'SALT', 'IV');
 		 COMMIT;`,
+
+		// Tx 5: a new MR title, then a renamed project, which GitLab records in `routes`
+		`UPDATE public.merge_requests SET title = title || ' (edited)';`,
+		`UPDATE public.routes SET path = 'acme/gateway' WHERE source_type = 'Project' AND source_id = 14;`,
 	}
 
 	for i, sqlStmt := range mutations {
@@ -593,6 +597,8 @@ VALUES (1, 14, 'Project', 'acme/api', 'Acme / API');
 		"gitlab.security.pat.new_ip":       false,
 		"gitlab.admin.ci_variable.created": false,
 		"gitlab.acme.api.registry.push":    false,
+		"gitlab.acme.api.mr.edited":        false,
+		"gitlab.admin.project.updated":     false,
 	}
 
 	cons, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{

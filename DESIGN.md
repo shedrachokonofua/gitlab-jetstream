@@ -173,6 +173,7 @@ Wildcard subscription examples:
 | `.mr.opened` | `merge_requests` | `INSERT` | `title`, `source_branch`, `target_branch`, `draft`, `squash`, `changed_paths`, `closes_issues` |
 | `.mr.synchronized` | `merge_request_diffs` + `merge_request_diff_files` | `INSERT` on `merge_request_diffs` (`diff_type=1`, non-initial) | `head_commit_sha`, `base_commit_sha`, `commits_count`, `files_count`, `changed_paths` (`new_path`, `old_path`, `new_file`, `deleted_file`, `renamed_file`) |
 | `.mr.ready` / `.mr.drafted` | `merge_requests` | `UPDATE` where `draft` flips | `transition`, `title`, `source_branch`, `target_branch` |
+| `.mr.edited` | `merge_requests` | `UPDATE` where `title` or `target_branch` changes and `draft` does not | `title`, `source_branch`, `target_branch` |
 | `.mr.merged` | `resource_state_events` (`state=3`) + `merge_requests` + `merge_request_metrics` + `merge_requests_closing_issues` | Append-only state event | `merge_commit_sha`, `source_branch`, `target_branch`, `added_lines`, `removed_lines`, `commits_count`, `closes_issues` |
 | `.mr.closed` / `.mr.reopened` | `resource_state_events` (`state=2` / `1`) | Append-only state event | `title`, `source_branch`, `target_branch`, `source_commit` |
 | `.mr.approved` / `.mr.unapproved` | `approvals` | `INSERT` / `DELETE` | `mr_iid`, `title`, `patch_id_sha` |
@@ -225,6 +226,7 @@ Wildcard subscription examples:
 | `<prefix>.admin.web_hook.<created\|updated\|deleted>` | `web_hooks` | `INSERT` / `UPDATE` / `DELETE` | `type`, `name`, enabled event flags (no URL/token) |
 | `<prefix>.admin.ci_settings.updated` | `project_settings` + `project_ci_cd_settings` | `UPDATE` on security-relevant toggles | `allow_merge_without_pipeline`, `job_token_scope_enabled`, `runner_registration_enabled`, `protect_merge_request_pipelines`, `merge_trains_enabled` |
 | `<prefix>.admin.project.<created\|updated\|deleted>` | `projects` | `INSERT` / `archived`/`visibility_level`/`pending_delete` flip / `DELETE` | `path`, `visibility_level`, `archived`, `pending_delete` |
+| `<prefix>.admin.project.updated` | `routes` | `UPDATE` where a project's full path changes: it, or a group above it, was renamed or transferred | the same, and `previous_path` |
 | `<prefix>.admin.group.<created\|deleted>` | `namespaces` (`type='Group'`) | `INSERT` / `DELETE` | `path`, `visibility_level`, `parent_id` |
 | `<prefix>.admin.runner.<registered\|updated\|deleted>` | `instance_type_ci_runners` + `instance_type_ci_runner_machines` | `INSERT` / `active`/`locked`/`version` change / `DELETE` | `runner_id`, `name`, `active`, `locked`, `version`, `platform`, `architecture`, `executor_type` (no token) |
 | `<prefix>.admin.audit.recorded` | `audit_events` (`publish_via_partition_root=true`) | `INSERT` | `author_id`, `entity_id`, `entity_type`, `details` |
