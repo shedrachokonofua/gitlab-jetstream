@@ -7,11 +7,16 @@ variables:
   GOTOOLCHAIN: local
 
 include:
-  - component: $CI_SERVER_FQDN/so/ci-templates/workflow@1
+  - project: so/ci-templates
+    ref: e6ffcce434709bd6f619cc08ef84277aed63bcb0
+    file: /templates-v2/workflow/template.yml
     inputs:
       mode: mr-default-tag
-  - component: $CI_SERVER_FQDN/so/ci-templates/image@1
+  - project: so/ci-templates
+    ref: e6ffcce434709bd6f619cc08ef84277aed63bcb0
+    file: /templates-v2/image/template.yml
     inputs:
+      module_sha: e6ffcce434709bd6f619cc08ef84277aed63bcb0
       job_name: build:image
       stage: build
       branch_tag: latest
