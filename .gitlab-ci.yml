@@ -25,6 +25,7 @@ include:
 
 validate:
   stage: validate
+  tags: [build-stack-medium]
   image: golang:1.26
   script:
     - go vet ./...
@@ -36,6 +37,7 @@ validate:
 
 test:unit:
   stage: test
+  tags: [build-stack-medium]
   image: golang:1.26
   script:
     - go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./cmd/... ./internal/...
@@ -48,6 +50,7 @@ test:unit:
 
 test:integration:
   stage: test
+  tags: [build-stack-heavy]
   image: golang:1.26
   before_script:
     - apt-get update && apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17 curl ca-certificates
