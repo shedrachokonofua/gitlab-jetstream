@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/jackc/pglogrepl v0.0.0-20261204222550-53adf47f3b05
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	github.com/nats-io/nats.go v1.56.0
 	github.com/prometheus/client_golang v1.25.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
